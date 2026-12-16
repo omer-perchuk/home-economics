@@ -835,12 +835,12 @@ export default function HomePage() {
             </Link>
 
             <Link
-              href="/trips"
+              href="/events"
               onClick={() => setMenuOpen(false)}
               className="flex items-center gap-2 text-lg"
             >
               <Plane size={20} />
-              טיולים
+              אירועים
             </Link>
 
             <Link
@@ -902,7 +902,7 @@ export default function HomePage() {
         {tripEnv?.active_trip && (
           <div className="rounded-[2rem] border border-sky-100 bg-gradient-to-l from-sky-50 to-white p-4 shadow-sm">
             <div className="flex items-center justify-between">
-              <Link href="/trips" className="font-bold text-sky-700">
+              <Link href={`/events?id=${tripEnv.active_trip.id}`} className="font-bold text-sky-700">
                 ✈️ {tripEnv.active_trip.name}
               </Link>
               <span className="text-xs text-slate-500">
@@ -921,7 +921,7 @@ export default function HomePage() {
             </div>
             <div className="mt-3 grid grid-cols-2 gap-2">
               <Link
-                href="/trips"
+                href={`/events?id=${tripEnv.active_trip.id}`}
                 className="rounded-xl bg-sky-600 py-2 text-center text-sm font-semibold text-white"
               >
                 לסביבת הטיול
