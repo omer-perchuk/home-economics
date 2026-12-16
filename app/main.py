@@ -36,6 +36,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=[
         "https://main.d11fqx2zyfwk68.amplifyapp.com",
+        "http://localhost:3000",  # הרצה מקומית (npm run dev)
     ],
     allow_credentials=True,
     allow_methods=["*"],
