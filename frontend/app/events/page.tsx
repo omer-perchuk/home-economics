@@ -67,14 +67,15 @@ function formatDate(iso: string) {
   return `${d}/${m}/${y}`;
 }
 
-export default function TripsPage() {
+export default function EventsPage() {
   const backendUrl =
     process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
   const [authChecked, setAuthChecked] = useState(false);
-  const [trips, setTrips] = useState<Trip[]>([]);
+  const [trips, setTrips] = useState<TripSummary[]>([]);
   const [env, setEnv] = useState<EnvResponse | null>(null);
   const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [tripsLoaded, setTripsLoaded] = useState(false);
   const [summary, setSummary] = useState<TripSummary | null>(null);
   const [transactions, setTransactions] = useState<TripTransaction[]>([]);
 
@@ -135,20 +136,37 @@ export default function TripsPage() {
         fetchWithAuth(`${backendUrl}/api/trips`),
         fetchWithAuth(`${backendUrl}/api/trips/env`),
       ]);
-      const tripsData: Trip[] = tripsRes.ok ? await tripsRes.json() : [];
+      const tripsData: TripSummary[] = tripsRes.ok ? await tripsRes.json() : [];
       const envData: EnvResponse | null = envRes.ok ? await envRes.json() : null;
 
       setTrips(Array.isArray(tripsData) ? tripsData : []);
       setEnv(envData);
-
-      setSelectedId((prev) => {
-        if (prev && tripsData.some((t) => t.id === prev)) return prev;
-        if (envData?.active_trip) return envData.active_trip.id;
-        return tripsData[0]?.id ?? null;
-      });
     } catch (error) {
       console.error("loadTrips error:", error);
+    } finally {
+      setTripsLoaded(true);
     }
+  }
+
+  function readIdFromUrl(): number | null {
+    if (typeof window === "undefined") return null;
+    const id = Number(new URLSearchParams(window.location.search).get("id"));
+    return Number.isFinite(id) && id > 0 ? id : null;
+  }
+
+  function openTrip(id: number) {
+    window.history.pushState({}, "", `/events?id=${id}`);
+    setQuickResult(null);
+    setSelectedId(id);
+    window.scrollTo(0, 0);
+  }
+
+  function backToList() {
+    window.history.pushState({}, "", "/events");
+    setSelectedId(null);
+    setSummary(null);
+    setTransactions([]);
+    loadTrips();
   }
 
   async function loadTrip(tripId: number) {
@@ -236,9 +254,12 @@ export default function TripsPage() {
       }
       const saved: Trip = await res.json();
       setFormOpen(false);
-      setSelectedId(saved.id);
       await loadTrips();
-      loadTrip(saved.id);
+      if (saved.id === selectedId) {
+        loadTrip(saved.id);
+      } else {
+        openTrip(saved.id);
+      }
     } catch (error) {
       console.error("saveTrip error:", error);
       setFormError("השמירה נכשלה, נסה שוב.");
@@ -246,17 +267,12 @@ export default function TripsPage() {
   }
 
   async function removeTrip(trip: Trip) {
-    if (!window.confirm(`למחוק את הטיול '${trip.name}'? הרשומות שלו יעברו לסביבה הראשית.`)) {
+    if (!window.confirm(`למחוק את האירוע '${trip.name}'? הרשומות שלו יעברו לסביבה הראשית.`)) {
       return;
     }
     try {
       const res = await fetchWithAuth(`${backendUrl}/api/trips/${trip.id}`, { method: "DELETE" });
-      if (res.ok) {
-        setSelectedId(null);
-        setSummary(null);
-        setTransactions([]);
-        loadTrips();
-      }
+      if (res.ok) backToList();
     } catch (error) {
       console.error("removeTrip error:", error);
     }
@@ -307,6 +323,10 @@ export default function TripsPage() {
 
   useEffect(() => {
     checkAuth();
+    setSelectedId(readIdFromUrl());
+    const onPopState = () => setSelectedId(readIdFromUrl());
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
   }, []);
 
   useEffect(() => {
@@ -321,6 +341,19 @@ export default function TripsPage() {
     () => trips.find((t) => t.id === selectedId) ?? null,
     [trips, selectedId]
   );
+
+  const groupedTrips = useMemo(() => {
+    const active = trips.filter((t) => t.is_active);
+    const upcoming = trips
+      .filter((t) => !t.is_active && !t.is_past)
+      .sort((a, b) => a.start_date.localeCompare(b.start_date));
+    const past = trips.filter((t) => t.is_past);
+    return [
+      { title: "עכשיו", items: active },
+      { title: "בקרוב", items: upcoming },
+      { title: "עברו", items: past },
+    ].filter((g) => g.items.length > 0);
+  }, [trips]);
 
   const usedPercent = summary?.used_percent ?? 0;
   const overBudget = summary?.remaining !== null && summary?.remaining !== undefined && summary.remaining < 0;
@@ -337,21 +370,28 @@ export default function TripsPage() {
     <main dir="rtl" className="min-h-screen bg-gradient-to-b from-sky-50 via-cyan-50 to-emerald-50 text-slate-900">
       <div className="mx-auto max-w-md space-y-4 p-4">
         <div className="flex items-center justify-between">
-          <Link href="/" className="flex items-center gap-1 text-sm text-slate-500 hover:text-slate-800">
-            <ArrowRight size={16} />
-            לדף הבית
-          </Link>
-          <h1 className="text-2xl font-bold text-sky-700">✈️ טיולים</h1>
+          {selectedId ? (
+            <button onClick={backToList} className="flex items-center gap-1 text-sm text-slate-500 hover:text-slate-800">
+              <ArrowRight size={16} />
+              כל האירועים
+            </button>
+          ) : (
+            <Link href="/" className="flex items-center gap-1 text-sm text-slate-500 hover:text-slate-800">
+              <ArrowRight size={16} />
+              לדף הבית
+            </Link>
+          )}
+          <h1 className="text-2xl font-bold text-sky-700">✈️ אירועים</h1>
           <button
             onClick={openCreate}
             className="flex items-center gap-1 rounded-full bg-sky-600 px-3 py-1.5 text-sm font-semibold text-white shadow hover:bg-sky-700"
           >
             <Plus size={16} />
-            טיול חדש
+            אירוע חדש
           </button>
         </div>
 
-        {env?.active_trip && (
+        {env?.active_trip && (!selectedId || selectedId === env.active_trip.id) && (
           <div className="rounded-[2rem] border border-sky-100 bg-white p-4 shadow-sm">
             <div className="text-sm text-slate-500">רשומות חדשות (בבוט) נרשמות עכשיו ל:</div>
             <div className="mt-1 text-lg font-bold">
@@ -374,32 +414,59 @@ export default function TripsPage() {
           </div>
         )}
 
-        {trips.length === 0 && (
+        {!selectedId && tripsLoaded && trips.length === 0 && (
           <div className="rounded-[2rem] bg-white p-6 text-center shadow-sm">
             <div className="text-4xl">🧳</div>
-            <div className="mt-2 font-semibold">עוד אין טיולים</div>
+            <div className="mt-2 font-semibold">עוד אין אירועים</div>
             <div className="mt-1 text-sm text-slate-500">
               פותחים טיול עם תאריכים ותקציב, ובתאריכים האלה כל הוצאה שתשלח לבוט נכנסת אליו.
             </div>
           </div>
         )}
 
-        {trips.length > 0 && (
-          <div className="flex gap-2 overflow-x-auto pb-1">
-            {trips.map((t) => (
-              <button
-                key={t.id}
-                onClick={() => setSelectedId(t.id)}
-                className={`shrink-0 rounded-full border px-4 py-2 text-sm font-semibold transition ${
-                  t.id === selectedId
-                    ? "border-sky-600 bg-sky-600 text-white"
-                    : "border-slate-200 bg-white text-slate-600"
-                }`}
-              >
-                {t.is_active ? "🟢 " : t.is_past ? "" : "🗓️ "}
-                {t.name}
-              </button>
-            ))}
+        {!selectedId &&
+          groupedTrips.map((group) => (
+            <div key={group.title} className="space-y-2">
+              <div className="px-1 text-sm font-semibold text-slate-500">{group.title}</div>
+              {group.items.map((t) => {
+                const percent = t.budget ? Math.min((t.expenses_total / t.budget) * 100, 100) : 0;
+                const over = t.remaining !== null && t.remaining < 0;
+                return (
+                  <button
+                    key={t.id}
+                    onClick={() => openTrip(t.id)}
+                    className="block w-full rounded-[1.6rem] bg-white p-4 text-right shadow-sm transition hover:shadow-md"
+                  >
+                    <div className="flex items-center justify-between">
+                      <div className="text-lg font-bold">
+                        {t.is_active ? "🟢 " : ""}
+                        {t.name}
+                      </div>
+                      <div className="text-lg font-bold text-rose-500">{formatCurrency(t.expenses_total)}</div>
+                    </div>
+                    <div className="mt-0.5 flex items-center justify-between text-xs text-slate-500">
+                      <span>
+                        {formatDate(t.start_date)} – {formatDate(t.end_date)} · {t.total_days === 1 ? "יום אחד" : `${t.total_days} ימים`}
+                      </span>
+                      <span>{t.budget ? `מתוך ${formatCurrency(t.budget)}` : `${t.transactions_count} רשומות`}</span>
+                    </div>
+                    {t.budget ? (
+                      <div className="mt-3 h-2 w-full overflow-hidden rounded-full bg-slate-100">
+                        <div
+                          className={`h-full rounded-full ${over ? "bg-red-500" : percent > 80 ? "bg-amber-400" : "bg-emerald-500"}`}
+                          style={{ width: `${percent}%` }}
+                        />
+                      </div>
+                    ) : null}
+                  </button>
+                );
+              })}
+            </div>
+          ))}
+
+        {selectedId && tripsLoaded && !selectedTrip && (
+          <div className="rounded-[2rem] bg-white p-6 text-center text-sm text-slate-500 shadow-sm">
+            האירוע לא נמצא.
           </div>
         )}
 
@@ -541,14 +608,14 @@ export default function TripsPage() {
         <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/30 sm:items-center">
           <div className="w-full max-w-md space-y-3 rounded-t-[2rem] bg-white p-5 shadow-xl sm:rounded-[2rem]">
             <div className="flex items-center justify-between">
-              <div className="text-lg font-bold">{editingId ? "עריכת טיול" : "טיול חדש"}</div>
+              <div className="text-lg font-bold">{editingId ? "עריכת אירוע" : "אירוע חדש"}</div>
               <button onClick={() => setFormOpen(false)} className="text-slate-400" aria-label="סגירה">
                 <X size={18} />
               </button>
             </div>
 
             <label className="block text-sm">
-              שם הטיול
+              שם האירוע
               <input
                 value={form.name}
                 onChange={(e) => setForm({ ...form, name: e.target.value })}

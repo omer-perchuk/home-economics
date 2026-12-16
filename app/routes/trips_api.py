@@ -66,7 +66,8 @@ def _get_trip_or_404(db: Session, trip_id: int, family_id: int):
 
 @router.get("/trips")
 def api_list_trips(session=Depends(get_current_session), db: Session = Depends(get_db)):
-    return [trip_to_dict(t) for t in list_trips(db, session.family_id)]
+    """כל הטיולים/האירועים של המשפחה, כולל סכום ההוצאות (לרשימה באתר)."""
+    return [get_trip_summary(db, t) for t in list_trips(db, session.family_id)]
 
 
 @router.get("/trips/env")

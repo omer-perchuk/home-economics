@@ -18,6 +18,7 @@ import {
   Sparkles,
   SquarePen,
   Trash2,
+  Plane,
 } from "lucide-react";
 
 type GuideSectionProps = {
@@ -159,6 +160,15 @@ export default function GuidePage() {
             >
               <FileBarChart2 size={20} />
               דוחות
+            </Link>
+
+            <Link
+              href="/events"
+              onClick={() => setMenuOpen(false)}
+              className="flex items-center gap-2 text-lg"
+            >
+              <Plane size={20} />
+              אירועים
             </Link>
 
             <Link
