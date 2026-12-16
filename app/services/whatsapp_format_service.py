@@ -46,11 +46,15 @@ def format_summary_for_whatsapp_short(summary: dict) -> str:
     return "\n".join(lines)
 
 
-def format_transactions_for_whatsapp_short(transactions, include_delete_hint: bool = False) -> str:
+def format_transactions_for_whatsapp_short(
+    transactions,
+    include_delete_hint: bool = False,
+    title: str = None,
+) -> str:
     if not transactions:
-        return "📭 אין רשומות לחודש הזה."
+        return "📭 אין רשומות עדיין." if title else "📭 אין רשומות לחודש הזה."
 
-    lines = ["📋 רשומות החודש", ""]
+    lines = [title or "📋 רשומות החודש", ""]
 
     for index, tx in enumerate(transactions, start=1):
         emoji = get_category_emoji(tx.category)
@@ -152,5 +156,68 @@ def format_help_message():
 🔁 הוראת קבע
 מאפשר להגדיר תשלום חודשי קבוע (כמו שכירות או ביטוח) שייווסף אוטומטית כל חודש, בלי צורך להזין אותו מחדש.
 
+✈️ טיול
+פותח טיול עם תאריכים ותקציב נפרד. בתאריכי הטיול כל רשומה נכנסת לטיול.
+בזמן טיול: 'טיול' מציג סיכום מול התקציב, 'ראשי' עובר לסביבה הראשית ו'חזרה לטיול' חוזר.
+
 ❓ עזרה
 מציג את ההודעה הזאת שוב."""
+
+
+def format_trip_prefix(trip) -> str:
+    """הסימון שמופיע בתחילת כל הודעה כשהמשתמש בסביבת טיול."""
+    return f"✈️ *{trip.name}*\n"
+
+
+def format_trip_summary(summary: dict, include_name: bool = False) -> str:
+    from datetime import date
+
+    start = date.fromisoformat(summary["start_date"])
+    end = date.fromisoformat(summary["end_date"])
+    expenses_total = summary.get("expenses_total", 0)
+    budget = summary.get("budget")
+    categories = summary.get("categories", [])
+
+    lines = [
+        f"📊 סיכום טיול{' ' + summary['name'] if include_name else ''} · {start.day}/{start.month}–{end.day}/{end.month}",
+    ]
+    if summary.get("current_day"):
+        lines.append(f"📅 יום {summary['current_day']} מתוך {summary['total_days']}")
+    lines.append("")
+
+    if budget:
+        percent = summary.get("used_percent") or 0
+        remaining = summary.get("remaining") or 0
+        lines.append(
+            f"💸 הוצאות: {format_short_amount(expenses_total)} ₪ מתוך {format_short_amount(budget)} ₪ ({percent:.0f}%)"
+        )
+        if remaining >= 0:
+            lines.append(f"🟢 נשאר: {format_short_amount(round(remaining, 2))} ₪")
+        else:
+            lines.append(f"🔴 חריגה: {format_short_amount(round(-remaining, 2))} ₪")
+    else:
+        lines.append(f"💸 הוצאות: {format_short_amount(expenses_total)} ₪")
+
+    if categories:
+        lines.append("")
+        for item in categories:
+            emoji = get_category_emoji(item["category"])
+            lines.append(f"{emoji} {item['category']}: {format_short_amount(item['amount'])} ₪")
+
+    return "\n".join(lines)
+
+
+def format_trip_created_message(trip, is_active_now: bool) -> str:
+    lines = [
+        f"✈️ הטיול '{trip.name}' נוצר!",
+        f"📅 {trip.start_date.day}/{trip.start_date.month}/{trip.start_date.year} – {trip.end_date.day}/{trip.end_date.month}/{trip.end_date.year}",
+    ]
+    if trip.budget:
+        lines.append(f"💰 תקציב: {format_short_amount(trip.budget)} ₪")
+    lines.append("")
+    if is_active_now:
+        lines.append("מעכשיו כל רשומה שתשלח נכנסת לטיול.")
+    else:
+        lines.append("בתאריכי הטיול כל רשומה שתשלח תיכנס לטיול אוטומטית.")
+    lines.append("'ראשי' עובר לסביבה הראשית, 'טיול' מציג סיכום.")
+    return "\n".join(lines)

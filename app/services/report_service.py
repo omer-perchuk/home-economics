@@ -57,7 +57,10 @@ def parse_month_input(text: str):
 def get_current_month_transactions(db: Session, family_id: Optional[int] = None):
     now = datetime.utcnow()
 
-    query = db.query(Transaction).filter(Transaction.created_at.isnot(None))
+    query = db.query(Transaction).filter(
+        Transaction.created_at.isnot(None),
+        Transaction.trip_id.is_(None),  # רשומות טיול מופיעות רק בסביבת הטיול
+    )
 
     if family_id is not None:
         query = query.filter(Transaction.family_id == family_id)
@@ -76,7 +79,10 @@ def get_transactions_for_month(
     year: int,
     family_id: Optional[int] = None,
 ):
-    query = db.query(Transaction).filter(Transaction.created_at.isnot(None))
+    query = db.query(Transaction).filter(
+        Transaction.created_at.isnot(None),
+        Transaction.trip_id.is_(None),  # רשומות טיול מופיעות רק בסביבת הטיול
+    )
 
     if family_id is not None:
         query = query.filter(Transaction.family_id == family_id)
@@ -134,7 +140,10 @@ def get_month_summary(
 
 def get_available_months(db: Session, family_id: Optional[int] = None):
 
-    query = db.query(Transaction).filter(Transaction.created_at.isnot(None))
+    query = db.query(Transaction).filter(
+        Transaction.created_at.isnot(None),
+        Transaction.trip_id.is_(None),  # רשומות טיול מופיעות רק בסביבת הטיול
+    )
 
     if family_id is not None:
         query = query.filter(Transaction.family_id == family_id)
@@ -175,7 +184,7 @@ def delete_transaction_by_id(db: Session, transaction_id: int):
 
 
 def get_category_summary(db: Session, family_id: Optional[int] = None):
-    query = db.query(Transaction)
+    query = db.query(Transaction).filter(Transaction.trip_id.is_(None))
 
     if family_id is not None:
         query = query.filter(Transaction.family_id == family_id)

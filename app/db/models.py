@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, ForeignKey, Boolean, DateTime, Float
+from sqlalchemy import Column, Integer, String, ForeignKey, Boolean, DateTime, Float, Date
 from datetime import datetime
 from sqlalchemy.orm import relationship
 
@@ -49,12 +49,41 @@ class Transaction(Base):
     user_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
     user_phone = Column(String, nullable=True, index=True)
     recurring_id = Column(Integer, ForeignKey("recurring_transactions.id"), nullable=True, index=True)
+    # רשומה ששייכת לטיול. None = הסביבה הראשית
+    trip_id = Column(Integer, ForeignKey("trips.id"), nullable=True, index=True)
 
     created_at = Column(DateTime, default=datetime.utcnow)
 
     family = relationship("Family", back_populates="transactions")
     user = relationship("User", back_populates="transactions")
     recurring = relationship("RecurringTransaction", back_populates="transactions")
+    trip = relationship("Trip", back_populates="transactions")
+
+
+class Trip(Base):
+    """טיול עם תקציב נפרד. בין start_date ל-end_date (כולל) הוצאות נרשמות לטיול כברירת מחדל."""
+    __tablename__ = "trips"
+
+    id = Column(Integer, primary_key=True, index=True)
+    family_id = Column(Integer, ForeignKey("families.id"), nullable=False, index=True)
+    name = Column(String, nullable=False)
+    start_date = Column(Date, nullable=False)
+    end_date = Column(Date, nullable=False)
+    budget = Column(Float, nullable=True)
+    created_by_user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    transactions = relationship("Transaction", back_populates="trip")
+
+
+class UserTripMode(Base):
+    """משתמש שעבר לסביבה הראשית בזמן טיול פעיל. אין שורה = ברירת המחדל (סביבת הטיול)."""
+    __tablename__ = "user_trip_modes"
+
+    user_id = Column(Integer, ForeignKey("users.id"), primary_key=True)
+    trip_id = Column(Integer, ForeignKey("trips.id"), nullable=False)
+    mode = Column(String, nullable=False, default="main")
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
 
 class RecurringTransaction(Base):
