@@ -58,6 +58,21 @@ from app.services.whatsapp_format_service import (
     format_recurring_for_whatsapp,
     format_added_recurring_message,
     format_deleted_recurring_message,
+    format_trip_prefix,
+    format_trip_summary,
+    format_trip_created_message,
+)
+from app.services.trip_service import (
+    get_env_info,
+    set_user_env,
+    get_trip_transactions,
+    get_trip_summary,
+    list_trips,
+    create_trip,
+    parse_trip_dates,
+    parse_budget,
+    format_date_short,
+    today_local,
 )
 
 print("=== WHATSAPP ROUTE LOADED ===")
@@ -174,6 +189,64 @@ async def send_whatsapp_cta_button(to_number: str, body_text: str, url: str) -> 
         print(f"Failed to send CTA button to {digits}: {e}")
 
 
+async def send_whatsapp_buttons(to_number: str, body_text: str, buttons: list) -> None:
+    """הודעה עם כפתורי תשובה (עד 3). buttons = [(id, title)], title עד 20 תווים."""
+    if not META_ACCESS_TOKEN or not META_PHONE_NUMBER_ID:
+        print("Meta credentials are missing. Buttons message was not sent.")
+        return
+
+    digits = "".join(ch for ch in to_number if ch.isdigit())
+    if not digits:
+        print(f"Invalid destination number: {to_number}")
+        return
+
+    api_url = f"https://graph.facebook.com/v22.0/{META_PHONE_NUMBER_ID}/messages"
+    headers = {
+        "Authorization": f"Bearer {META_ACCESS_TOKEN}",
+        "Content-Type": "application/json",
+    }
+    payload = {
+        "messaging_product": "whatsapp",
+        "to": digits,
+        "type": "interactive",
+        "interactive": {
+            "type": "button",
+            "body": {"text": body_text[:1024]},
+            "action": {
+                "buttons": [
+                    {"type": "reply", "reply": {"id": button_id, "title": title[:20]}}
+                    for button_id, title in buttons[:3]
+                ]
+            },
+        },
+    }
+
+    try:
+        async with httpx.AsyncClient(timeout=20) as client:
+            response = await client.post(api_url, headers=headers, json=payload)
+            print("=== META BUTTONS STATUS ===", response.status_code)
+            response.raise_for_status()
+        print(f"Sent buttons message to {digits}")
+    except Exception as e:
+        print(f"Failed to send buttons message to {digits}: {e}")
+        # אם ההודעה האינטראקטיבית נכשלה, לפחות נשלח את הטקסט
+        await send_whatsapp_message(to_number, body_text)
+
+
+# כפתורי מעבר בין סביבות (id -> הפקודה הטקסטואלית שהם מייצגים)
+ENV_MAIN_BUTTON = ("ENV_MAIN", "🏠 לסביבה הראשית")
+ENV_TRIP_BUTTON = ("ENV_TRIP", "✈️ חזרה לטיול")
+BUTTON_ID_TO_TEXT = {
+    "ENV_MAIN": "ראשי",
+    "ENV_TRIP": "חזרה לטיול",
+}
+
+TRIP_SHOW_COMMANDS = {"טיול", "טיולים", "סיכום טיול", "מצב טיול", "trip"}
+TRIP_NEW_COMMANDS = {"טיול חדש", "פתח טיול", "פתיחת טיול", "הוסף טיול", "new trip"}
+ENV_MAIN_COMMANDS = {"ראשי", "סביבה ראשית", "לסביבה הראשית", "מעבר לראשי", "מעבר לסביבה הראשית", "main"}
+ENV_TRIP_COMMANDS = {"חזרה לטיול", "לטיול", "סביבת טיול", "סביבת הטיול", "מעבר לטיול"}
+
+
 def build_empty_ok_response() -> Response:
     return Response(status_code=200, content="")
 
@@ -223,11 +296,24 @@ async def whatsapp_webhook(
 
         message_data = messages[0]
 
-        if message_data.get("type") != "text":
-            print("=== NON-TEXT MESSAGE IGNORED ===", message_data.get("type"))
+        message_type = message_data.get("type")
+
+        if message_type == "interactive":
+            button_id = (
+                message_data.get("interactive", {})
+                .get("button_reply", {})
+                .get("id", "")
+            )
+            raw_message = BUTTON_ID_TO_TEXT.get(button_id, "")
+            if not raw_message:
+                print("=== UNKNOWN INTERACTIVE REPLY IGNORED ===", message_data)
+                return build_empty_ok_response()
+        elif message_type == "text":
+            raw_message = message_data["text"]["body"].strip()
+        else:
+            print("=== NON-TEXT MESSAGE IGNORED ===", message_type)
             return build_empty_ok_response()
 
-        raw_message = message_data["text"]["body"].strip()
         message = raw_message.lower().strip()
 
         sender_raw = message_data.get("from", "")
@@ -253,9 +339,54 @@ async def whatsapp_webhook(
     user_state = get_user_state(sender)
 
     # ===============================
+    # סביבה: ראשית / טיול
+    # ===============================
+    active_trip = None
+    env_trip = None
+    if family:
+        env_info = get_env_info(db, user.id, family.id)
+        active_trip = env_info["active_trip"]
+        env_trip = env_info["env_trip"]
+
+    # הסימון בתחילת ההודעה נקרא בזמן השליחה, כך שמעבר סביבה משפיע גם על התשובה עצמה
+    env_ctx = {"prefix": format_trip_prefix(env_trip) if env_trip else ""}
+
+    async def reply_message(to_number: str, text: str) -> None:
+        if to_number == sender and env_ctx["prefix"]:
+            text = env_ctx["prefix"] + text
+        await send_whatsapp_message(to_number, text)
+
+    async def reply_cta(to_number: str, body_text: str, url: str) -> None:
+        if to_number == sender and env_ctx["prefix"]:
+            body_text = env_ctx["prefix"] + body_text
+        await send_whatsapp_cta_button(to_number, body_text, url)
+
+    async def reply_buttons(to_number: str, body_text: str, buttons: list) -> None:
+        if to_number == sender and env_ctx["prefix"]:
+            body_text = env_ctx["prefix"] + body_text
+        await send_whatsapp_buttons(to_number, body_text, buttons)
+
+    def env_transactions():
+        if env_trip:
+            return get_trip_transactions(db, env_trip.id)
+        return get_current_month_transactions(db, family.id)
+
+    list_title = "📋 רשומות הטיול" if env_trip else None
+
+    # ===============================
     # זיהוי פקודות מהירות
     # ===============================
-    if message in ["סיכום", "summary"]:
+    in_trip_flow = bool(user_state and str(user_state.get("action", "")).startswith("trip_add"))
+
+    if not in_trip_flow and message in TRIP_NEW_COMMANDS:
+        command = "trip_new"
+    elif not in_trip_flow and message in TRIP_SHOW_COMMANDS:
+        command = "trip"
+    elif not in_trip_flow and message in ENV_MAIN_COMMANDS:
+        command = "env_main"
+    elif not in_trip_flow and message in ENV_TRIP_COMMANDS:
+        command = "env_trip"
+    elif message in ["סיכום", "summary"]:
         command = "summary"
     elif message in ["הצג", "רשימה", "list"]:
         command = "list"
@@ -294,9 +425,9 @@ async def whatsapp_webhook(
     if command == "cancel":
         if user_state:
             clear_user_state(sender)
-            background_tasks.add_task(send_whatsapp_message, sender, "✅ הפעולה בוטלה.")
+            background_tasks.add_task(reply_message, sender, "✅ הפעולה בוטלה.")
         else:
-            background_tasks.add_task(send_whatsapp_message, sender, "אין פעולה פעילה לביטול.")
+            background_tasks.add_task(reply_message, sender, "אין פעולה פעילה לביטול.")
         return build_empty_ok_response()
 
     # ===============================
@@ -306,7 +437,7 @@ async def whatsapp_webhook(
         if not user.is_admin or not user.family_id:
             clear_user_state(sender)
             background_tasks.add_task(
-                send_whatsapp_message,
+                reply_message,
                 sender,
                 "רק מנהל משפחה יכול לאשר או לדחות בקשות."
             )
@@ -318,7 +449,7 @@ async def whatsapp_webhook(
         if not join_request:
             clear_user_state(sender)
             background_tasks.add_task(
-                send_whatsapp_message,
+                reply_message,
                 sender,
                 "לא נמצאה בקשה ממתינה."
             )
@@ -329,14 +460,14 @@ async def whatsapp_webhook(
             clear_user_state(sender)
 
             background_tasks.add_task(
-                send_whatsapp_message,
+                reply_message,
                 sender,
                 "✅ הבקשה אושרה."
             )
 
             if requester:
                 background_tasks.add_task(
-                    send_whatsapp_message,
+                    reply_message,
                     requester.phone,
                     "✅ הבקשה שלך אושרה! צורפת למשפחה."
                 )
@@ -348,7 +479,7 @@ async def whatsapp_webhook(
             clear_user_state(sender)
 
             background_tasks.add_task(
-                send_whatsapp_message,
+                reply_message,
                 sender,
                 "❌ הבקשה נדחתה."
             )
@@ -360,7 +491,7 @@ async def whatsapp_webhook(
             )
             if requester_user:
                 background_tasks.add_task(
-                    send_whatsapp_message,
+                    reply_message,
                     requester_user.phone,
                     "❌ הבקשה שלך להצטרף למשפחה נדחתה."
                 )
@@ -368,7 +499,7 @@ async def whatsapp_webhook(
             return build_empty_ok_response()
 
         background_tasks.add_task(
-            send_whatsapp_message,
+            reply_message,
             sender,
             "השב 1 כדי לאשר או 2 כדי לדחות."
         )
@@ -384,7 +515,7 @@ async def whatsapp_webhook(
             clear_user_state(sender)
 
             background_tasks.add_task(
-                send_whatsapp_message,
+                reply_message,
                 sender,
                 f"✅ המשפחה '{family.name}' נפתחה בהצלחה.\nאתה מנהל המשפחה."
             )
@@ -396,7 +527,7 @@ async def whatsapp_webhook(
 
             if not admin_user:
                 background_tasks.add_task(
-                    send_whatsapp_message,
+                    reply_message,
                     sender,
                     "לא נמצא מנהל עם המספר הזה."
                 )
@@ -404,7 +535,7 @@ async def whatsapp_webhook(
 
             if admin_user.phone == user.phone:
                 background_tasks.add_task(
-                    send_whatsapp_message,
+                    reply_message,
                     sender,
                     "אי אפשר לשלוח בקשה לעצמך."
                 )
@@ -414,7 +545,7 @@ async def whatsapp_webhook(
             clear_user_state(sender)
 
             background_tasks.add_task(
-                send_whatsapp_message,
+                reply_message,
                 sender,
                 "📨 בקשה נשלחה למנהל. מחכה לאישור."
             )
@@ -428,7 +559,7 @@ async def whatsapp_webhook(
             )
 
             background_tasks.add_task(
-                send_whatsapp_message,
+                reply_message,
                 admin_user.phone,
                 f"""👤 בקשת הצטרפות חדשה
 מהמספר: {user.phone}
@@ -444,7 +575,7 @@ async def whatsapp_webhook(
             if message == "1":
                 set_user_state(sender, {"action": "create_family_name"})
                 background_tasks.add_task(
-                    send_whatsapp_message,
+                    reply_message,
                     sender,
                     "מה שם המשפחה?"
                 )
@@ -453,7 +584,7 @@ async def whatsapp_webhook(
             if message == "2":
                 set_user_state(sender, {"action": "join_family_admin_phone"})
                 background_tasks.add_task(
-                    send_whatsapp_message,
+                    reply_message,
                     sender,
                     "📱 שלח מספר טלפון של מנהל (למשל: 0501234567)"
                 )
@@ -461,9 +592,156 @@ async def whatsapp_webhook(
 
         set_user_state(sender, {"action": "onboarding_choice"})
         background_tasks.add_task(
-            send_whatsapp_message,
+            reply_message,
             sender,
             "ברוך הבא 👋\n1 לפתוח משפחה\n2 להצטרף"
+        )
+        return build_empty_ok_response()
+
+    # ===============================
+    # מעבר בין סביבות (ראשית / טיול)
+    # ===============================
+    if command == "env_main":
+        clear_user_state(sender)
+        if not active_trip:
+            background_tasks.add_task(reply_message, sender, "🏠 אין טיול פעיל כרגע, אתה כבר בסביבה הראשית.")
+            return build_empty_ok_response()
+
+        set_user_env(db, user.id, active_trip, to_main=True)
+        env_ctx["prefix"] = ""
+        background_tasks.add_task(
+            reply_buttons,
+            sender,
+            f"🏠 עברת לסביבה הראשית.\nרשומות חדשות יירשמו בתקציב הרגיל ולא בטיול '{active_trip.name}'.",
+            [ENV_TRIP_BUTTON],
+        )
+        return build_empty_ok_response()
+
+    if command == "env_trip":
+        clear_user_state(sender)
+        if not active_trip:
+            background_tasks.add_task(
+                reply_message,
+                sender,
+                "אין טיול פעיל כרגע.\nלפתיחת טיול שלח 'טיול חדש'."
+            )
+            return build_empty_ok_response()
+
+        set_user_env(db, user.id, active_trip, to_main=False)
+        env_ctx["prefix"] = format_trip_prefix(active_trip)
+        background_tasks.add_task(
+            reply_buttons,
+            sender,
+            "חזרת לסביבת הטיול. רשומות חדשות יירשמו בטיול.",
+            [ENV_MAIN_BUTTON],
+        )
+        return build_empty_ok_response()
+
+    # ===============================
+    # טיול - סיכום / פתיחה
+    # ===============================
+    if command == "trip":
+        clear_user_state(sender)
+        if active_trip:
+            # בסביבה הראשית אין סימון בראש ההודעה, אז שם הטיול מופיע בכותרת
+            summary_text = format_trip_summary(get_trip_summary(db, active_trip), include_name=not env_trip)
+            button = ENV_MAIN_BUTTON if env_trip else ENV_TRIP_BUTTON
+            background_tasks.add_task(reply_buttons, sender, summary_text, [button])
+            return build_empty_ok_response()
+
+        upcoming = [t for t in list_trips(db, family.id) if t.start_date > today_local()]
+        if upcoming:
+            lines = ["✈️ טיולים קרובים", ""]
+            for t in sorted(upcoming, key=lambda t: t.start_date):
+                lines.append(f"• {t.name} · {format_date_short(t.start_date)}–{format_date_short(t.end_date)}")
+            lines.append("")
+            lines.append("לפתיחת טיול נוסף שלח 'טיול חדש'.")
+            background_tasks.add_task(reply_message, sender, "\n".join(lines))
+            return build_empty_ok_response()
+
+        command = "trip_new"
+
+    if command == "trip_new":
+        set_user_state(sender, {"action": "trip_add_name"})
+        background_tasks.add_task(
+            reply_message,
+            sender,
+            "✈️ טיול חדש!\nאיך לקרוא לטיול? (למשל: בודפשט)"
+        )
+        return build_empty_ok_response()
+
+    if user_state and user_state.get("action") == "trip_add_name":
+        name = raw_message.strip()
+        if not name:
+            background_tasks.add_task(reply_message, sender, "✈️ שלח שם לטיול.")
+            return build_empty_ok_response()
+
+        set_user_state(sender, {"action": "trip_add_dates", "name": name[:60]})
+        background_tasks.add_task(
+            reply_message,
+            sender,
+            "📅 מתי הטיול? שלח תאריך התחלה וסיום.\nלמשל: 16/12-21/12"
+        )
+        return build_empty_ok_response()
+
+    if user_state and user_state.get("action") == "trip_add_dates":
+        parsed_dates = parse_trip_dates(raw_message)
+        if not parsed_dates:
+            background_tasks.add_task(
+                reply_message,
+                sender,
+                "📅 לא הבנתי את התאריכים. שלח למשל: 16/12-21/12 (התחלה ואז סיום)"
+            )
+            return build_empty_ok_response()
+
+        start_date, end_date = parsed_dates
+        state_data = dict(user_state)
+        state_data["action"] = "trip_add_budget"
+        state_data["start_date"] = start_date.isoformat()
+        state_data["end_date"] = end_date.isoformat()
+        set_user_state(sender, state_data)
+
+        background_tasks.add_task(
+            reply_message,
+            sender,
+            "💰 מה התקציב לטיול בשקלים? (מספר בלבד, או 'דלג' בלי תקציב)"
+        )
+        return build_empty_ok_response()
+
+    if user_state and user_state.get("action") == "trip_add_budget":
+        from datetime import date as _date
+
+        if message in ["דלג", "בלי", "אין", "ללא", "skip", "0"]:
+            budget = None
+        else:
+            budget = parse_budget(raw_message)
+            if budget is None:
+                background_tasks.add_task(
+                    reply_message,
+                    sender,
+                    "לא הבנתי את התקציב. שלח מספר בלבד, למשל: 3000, או 'דלג'."
+                )
+                return build_empty_ok_response()
+
+        trip = create_trip(
+            db,
+            family_id=family.id,
+            name=user_state["name"],
+            start_date=_date.fromisoformat(user_state["start_date"]),
+            end_date=_date.fromisoformat(user_state["end_date"]),
+            budget=budget,
+            created_by_user_id=user.id,
+        )
+        clear_user_state(sender)
+
+        new_env = get_env_info(db, user.id, family.id)
+        is_active_now = new_env["env_trip"] is not None and new_env["env_trip"].id == trip.id
+        env_ctx["prefix"] = format_trip_prefix(new_env["env_trip"]) if new_env["env_trip"] else ""
+
+        background_tasks.add_task(
+            reply_message,
+            sender,
+            format_trip_created_message(trip, is_active_now=is_active_now)
         )
         return build_empty_ok_response()
 
@@ -482,7 +760,7 @@ async def whatsapp_webhook(
 
         if not selected_indexes:
             background_tasks.add_task(
-                send_whatsapp_message,
+                reply_message,
                 sender,
                 "🗑️ שלח מספר רשומה או כמה מספרים למחיקה."
             )
@@ -503,7 +781,7 @@ async def whatsapp_webhook(
         clear_user_state(sender)
 
         background_tasks.add_task(
-            send_whatsapp_message,
+            reply_message,
             sender,
             format_deleted_transactions_message(deleted)
         )
@@ -517,7 +795,7 @@ async def whatsapp_webhook(
 
         if not parsed_month:
             background_tasks.add_task(
-                send_whatsapp_message,
+                reply_message,
                 sender,
                 "📅 לא הבנתי את החודש. שלח למשל: 3/2026 או מרץ 2026"
             )
@@ -534,8 +812,8 @@ async def whatsapp_webhook(
             family_id=family.id,
         )
 
-        background_tasks.add_task(send_whatsapp_message, sender, formatted_summary)
-        background_tasks.add_task(send_whatsapp_cta_button, sender, "לחץ להיכנס לאתר 👇", magic_link)
+        background_tasks.add_task(reply_message, sender, formatted_summary)
+        background_tasks.add_task(reply_cta, sender, "לחץ להיכנס לאתר 👇", magic_link)
         return build_empty_ok_response()
 
     # ===============================
@@ -543,14 +821,14 @@ async def whatsapp_webhook(
     # ===============================
     if user_state and user_state.get("action") == "update_select":
         if not message.isdigit():
-            background_tasks.add_task(send_whatsapp_message, sender, "✏️ שלח מספר רשומה לעדכון, או 'ביטול' לביטול.")
+            background_tasks.add_task(reply_message, sender, "✏️ שלח מספר רשומה לעדכון, או 'ביטול' לביטול.")
             return build_empty_ok_response()
 
         selected_index = int(message) - 1
         transaction_ids = user_state.get("transaction_ids", [])
 
         if selected_index < 0 or selected_index >= len(transaction_ids):
-            background_tasks.add_task(send_whatsapp_message, sender, "המספר לא תקין. נסה שוב או שלח 'ביטול'.")
+            background_tasks.add_task(reply_message, sender, "המספר לא תקין. נסה שוב או שלח 'ביטול'.")
             return build_empty_ok_response()
 
         transaction_id = transaction_ids[selected_index]
@@ -558,12 +836,12 @@ async def whatsapp_webhook(
 
         if not transaction:
             clear_user_state(sender)
-            background_tasks.add_task(send_whatsapp_message, sender, "לא נמצאה הרשומה.")
+            background_tasks.add_task(reply_message, sender, "לא נמצאה הרשומה.")
             return build_empty_ok_response()
 
         set_user_state(sender, {"action": "update_field_select", "transaction_id": transaction_id})
         background_tasks.add_task(
-            send_whatsapp_message,
+            reply_message,
             sender,
             f"✏️ {transaction.description} — {format_short_amount(transaction.amount)} ₪\n\nמה לשנות?\n1. שם\n2. מחיר\n3. קטגוריה"
         )
@@ -578,7 +856,7 @@ async def whatsapp_webhook(
 
         if not transaction:
             clear_user_state(sender)
-            background_tasks.add_task(send_whatsapp_message, sender, "לא נמצאה הרשומה.")
+            background_tasks.add_task(reply_message, sender, "לא נמצאה הרשומה.")
             return build_empty_ok_response()
 
         if message in ["1", "שם", "שנה שם", "תיאור"]:
@@ -592,11 +870,11 @@ async def whatsapp_webhook(
             categories_list = "\n".join([f"{i+1}. {cat}" for i, cat in enumerate(ALLOWED_CATEGORIES)])
             prompt = f"📂 בחר קטגוריה (שלח מספר):\n{categories_list}"
         else:
-            background_tasks.add_task(send_whatsapp_message, sender, "שלח 1 לשם, 2 למחיר, 3 לקטגוריה — או 'ביטול'.")
+            background_tasks.add_task(reply_message, sender, "שלח 1 לשם, 2 למחיר, 3 לקטגוריה — או 'ביטול'.")
             return build_empty_ok_response()
 
         set_user_state(sender, {"action": "update_field_value", "transaction_id": transaction_id, "field": field})
-        background_tasks.add_task(send_whatsapp_message, sender, prompt)
+        background_tasks.add_task(reply_message, sender, prompt)
         return build_empty_ok_response()
 
     # ===============================
@@ -609,7 +887,7 @@ async def whatsapp_webhook(
 
         if not transaction:
             clear_user_state(sender)
-            background_tasks.add_task(send_whatsapp_message, sender, "לא נמצאה הרשומה.")
+            background_tasks.add_task(reply_message, sender, "לא נמצאה הרשומה.")
             return build_empty_ok_response()
 
         if field == "description":
@@ -621,7 +899,7 @@ async def whatsapp_webhook(
             try:
                 transaction.amount = float(cleaned)
             except Exception:
-                background_tasks.add_task(send_whatsapp_message, sender, "לא הבנתי את המחיר. שלח מספר בלבד, למשל: 85")
+                background_tasks.add_task(reply_message, sender, "לא הבנתי את המחיר. שלח מספר בלבד, למשל: 85")
                 return build_empty_ok_response()
 
         elif field == "category":
@@ -630,7 +908,7 @@ async def whatsapp_webhook(
                 if 0 <= idx < len(ALLOWED_CATEGORIES):
                     transaction.category = ALLOWED_CATEGORIES[idx]
                 else:
-                    background_tasks.add_task(send_whatsapp_message, sender, f"מספר לא תקין. שלח מספר בין 1 ל-{len(ALLOWED_CATEGORIES)}.")
+                    background_tasks.add_task(reply_message, sender, f"מספר לא תקין. שלח מספר בין 1 ל-{len(ALLOWED_CATEGORIES)}.")
                     return build_empty_ok_response()
             else:
                 matched = next((cat for cat in ALLOWED_CATEGORIES if raw_message.strip() in cat or cat in raw_message.strip()), None)
@@ -638,7 +916,7 @@ async def whatsapp_webhook(
                     transaction.category = matched
                 else:
                     categories_list = "\n".join([f"{i+1}. {cat}" for i, cat in enumerate(ALLOWED_CATEGORIES)])
-                    background_tasks.add_task(send_whatsapp_message, sender, f"לא זיהיתי קטגוריה. שלח מספר:\n{categories_list}")
+                    background_tasks.add_task(reply_message, sender, f"לא זיהיתי קטגוריה. שלח מספר:\n{categories_list}")
                     return build_empty_ok_response()
 
             transaction.type = "income" if transaction.category in INCOME_CATEGORIES else "expense"
@@ -654,7 +932,7 @@ async def whatsapp_webhook(
             tx_type=transaction.type,
         )
         clear_user_state(sender)
-        background_tasks.add_task(send_whatsapp_message, sender, format_updated_transaction_message(transaction))
+        background_tasks.add_task(reply_message, sender, format_updated_transaction_message(transaction))
         return build_empty_ok_response()
 
     # ===============================
@@ -664,7 +942,7 @@ async def whatsapp_webhook(
         if message in ["הוסף", "הוספה", "חדש", "add", "+"]:
             set_user_state(sender, {"action": "recurring_add_description"})
             background_tasks.add_task(
-                send_whatsapp_message,
+                reply_message,
                 sender,
                 "🔁 מה השם של התשלום הקבוע? (למשל: שכירות, ביטוח, ארנונה)"
             )
@@ -676,7 +954,7 @@ async def whatsapp_webhook(
 
         if not selected_indexes:
             background_tasks.add_task(
-                send_whatsapp_message,
+                reply_message,
                 sender,
                 "🔁 שלח מספר הוראת קבע למחיקה, או 'הוסף' להוספת הוראה חדשה."
             )
@@ -691,7 +969,7 @@ async def whatsapp_webhook(
                     deleted.append(f"{r.description} — {amount} ₪")
 
         clear_user_state(sender)
-        background_tasks.add_task(send_whatsapp_message, sender, format_deleted_recurring_message(deleted))
+        background_tasks.add_task(reply_message, sender, format_deleted_recurring_message(deleted))
         return build_empty_ok_response()
 
     # ===============================
@@ -701,11 +979,11 @@ async def whatsapp_webhook(
         description = raw_message.strip()
 
         if not description:
-            background_tasks.add_task(send_whatsapp_message, sender, "🔁 שלח שם לתשלום הקבוע.")
+            background_tasks.add_task(reply_message, sender, "🔁 שלח שם לתשלום הקבוע.")
             return build_empty_ok_response()
 
         set_user_state(sender, {"action": "recurring_add_amount", "description": description})
-        background_tasks.add_task(send_whatsapp_message, sender, "💰 כמה זה עולה כל חודש? (מספר בלבד)")
+        background_tasks.add_task(reply_message, sender, "💰 כמה זה עולה כל חודש? (מספר בלבד)")
         return build_empty_ok_response()
 
     # ===============================
@@ -720,7 +998,7 @@ async def whatsapp_webhook(
             if amount <= 0:
                 raise ValueError
         except Exception:
-            background_tasks.add_task(send_whatsapp_message, sender, "לא הבנתי את הסכום. שלח מספר בלבד, למשל: 3500")
+            background_tasks.add_task(reply_message, sender, "לא הבנתי את הסכום. שלח מספר בלבד, למשל: 3500")
             return build_empty_ok_response()
 
         state_data = dict(user_state)
@@ -729,7 +1007,7 @@ async def whatsapp_webhook(
         set_user_state(sender, state_data)
 
         categories_list = "\n".join([f"{i+1}. {cat}" for i, cat in enumerate(ALLOWED_CATEGORIES)])
-        background_tasks.add_task(send_whatsapp_message, sender, f"📂 בחר קטגוריה (שלח מספר):\n{categories_list}")
+        background_tasks.add_task(reply_message, sender, f"📂 בחר קטגוריה (שלח מספר):\n{categories_list}")
         return build_empty_ok_response()
 
     # ===============================
@@ -747,7 +1025,7 @@ async def whatsapp_webhook(
 
         if not category:
             categories_list = "\n".join([f"{i+1}. {cat}" for i, cat in enumerate(ALLOWED_CATEGORIES)])
-            background_tasks.add_task(send_whatsapp_message, sender, f"לא זיהיתי קטגוריה. שלח מספר:\n{categories_list}")
+            background_tasks.add_task(reply_message, sender, f"לא זיהיתי קטגוריה. שלח מספר:\n{categories_list}")
             return build_empty_ok_response()
 
         state_data = dict(user_state)
@@ -755,7 +1033,7 @@ async def whatsapp_webhook(
         state_data["category"] = category
         set_user_state(sender, state_data)
 
-        background_tasks.add_task(send_whatsapp_message, sender, "📅 באיזה יום בחודש לחייב? (מספר בין 1 ל-28)")
+        background_tasks.add_task(reply_message, sender, "📅 באיזה יום בחודש לחייב? (מספר בין 1 ל-28)")
         return build_empty_ok_response()
 
     # ===============================
@@ -763,7 +1041,7 @@ async def whatsapp_webhook(
     # ===============================
     if user_state and user_state.get("action") == "recurring_add_day":
         if not message.isdigit() or not (1 <= int(message) <= 28):
-            background_tasks.add_task(send_whatsapp_message, sender, "שלח מספר יום בין 1 ל-28.")
+            background_tasks.add_task(reply_message, sender, "שלח מספר יום בין 1 ל-28.")
             return build_empty_ok_response()
 
         day_of_month = int(message)
@@ -787,7 +1065,7 @@ async def whatsapp_webhook(
 
         clear_user_state(sender)
         background_tasks.add_task(
-            send_whatsapp_message,
+            reply_message,
             sender,
             format_added_recurring_message(recurring, materialized_now=materialized is not None)
         )
@@ -797,11 +1075,11 @@ async def whatsapp_webhook(
     # פקודת מחיקה
     # ===============================
     if command == "delete":
-        transactions = get_current_month_transactions(db, family.id)
+        transactions = env_transactions()
 
         if not transactions:
             background_tasks.add_task(
-                send_whatsapp_message,
+                reply_message,
                 sender,
                 "📭 אין רשומות בחודש הנוכחי."
             )
@@ -817,13 +1095,12 @@ async def whatsapp_webhook(
             }
         )
 
-        formatted = format_transactions_for_whatsapp_short(
-            transactions,
+        formatted = format_transactions_for_whatsapp_short(transactions, title=list_title,
             include_delete_hint=True
         )
 
         background_tasks.add_task(
-            send_whatsapp_message,
+            reply_message,
             sender,
             formatted
         )
@@ -833,10 +1110,10 @@ async def whatsapp_webhook(
     # פקודת עדכון
     # ===============================
     if command == "update":
-        transactions = get_current_month_transactions(db, family.id)
+        transactions = env_transactions()
         if not transactions:
             background_tasks.add_task(
-                send_whatsapp_message,
+                reply_message,
                 sender,
                 "📭 אין רשומות לעדכון."
             )
@@ -852,10 +1129,10 @@ async def whatsapp_webhook(
             }
         )
 
-        formatted = format_transactions_for_whatsapp_short(transactions)
+        formatted = format_transactions_for_whatsapp_short(transactions, title=list_title)
 
         background_tasks.add_task(
-            send_whatsapp_message,
+            reply_message,
             sender,
             f"{formatted}\n\n✏️ שלח את מספר הרשומה לעדכון"
         )
@@ -865,21 +1142,30 @@ async def whatsapp_webhook(
     # רשימת רשומות חודש נוכחי
     # ===============================
     if command == "list":
-        transactions = get_current_month_transactions(db, family.id)
-        formatted = format_transactions_for_whatsapp_short(transactions)
+        transactions = env_transactions()
+        formatted = format_transactions_for_whatsapp_short(transactions, title=list_title)
 
         magic_link = create_magic_link(
             user_id=user.id,
             family_id=family.id,
         )
 
-        background_tasks.add_task(send_whatsapp_message, sender, formatted)
-        background_tasks.add_task(send_whatsapp_cta_button, sender, "לחץ להיכנס לאתר 👇", magic_link)
+        background_tasks.add_task(reply_message, sender, formatted)
+        background_tasks.add_task(reply_cta, sender, "לחץ להיכנס לאתר 👇", magic_link)
         return build_empty_ok_response()
 
     # ===============================
     # פקודת סיכום
     # ===============================
+    if command == "summary" and env_trip and not parse_month_input(raw_message):
+        background_tasks.add_task(
+            reply_buttons,
+            sender,
+            format_trip_summary(get_trip_summary(db, env_trip)),
+            [ENV_MAIN_BUTTON],
+        )
+        return build_empty_ok_response()
+
     if command == "summary":
         from datetime import datetime as _dt
         parsed_month = parse_month_input(raw_message)
@@ -893,8 +1179,8 @@ async def whatsapp_webhook(
         formatted_summary = format_summary_for_whatsapp_short(summary)
         magic_link = create_magic_link(user_id=user.id, family_id=family.id)
 
-        background_tasks.add_task(send_whatsapp_message, sender, f"{formatted_summary}\n\n💡 לחודש אחר שלח: סיכום 3/2025")
-        background_tasks.add_task(send_whatsapp_cta_button, sender, "לחץ להיכנס לאתר 👇", magic_link)
+        background_tasks.add_task(reply_message, sender, f"{formatted_summary}\n\n💡 לחודש אחר שלח: סיכום 3/2025")
+        background_tasks.add_task(reply_cta, sender, "לחץ להיכנס לאתר 👇", magic_link)
         return build_empty_ok_response()
 
     # ===============================
@@ -906,7 +1192,7 @@ async def whatsapp_webhook(
             family_id=family.id,
         )
 
-        background_tasks.add_task(send_whatsapp_cta_button, sender, "לחץ להיכנס לאתר 👇", magic_link)
+        background_tasks.add_task(reply_cta, sender, "לחץ להיכנס לאתר 👇", magic_link)
         return build_empty_ok_response()
 
     # ===============================
@@ -919,12 +1205,12 @@ async def whatsapp_webhook(
             redirect_to="/guide",
         )
         background_tasks.add_task(
-            send_whatsapp_message,
+            reply_message,
             sender,
             format_help_message()
         )
         background_tasks.add_task(
-            send_whatsapp_cta_button,
+            reply_cta,
             sender,
             "פתח את מדריך ההתחלה 👇",
             guide_link,
@@ -942,14 +1228,14 @@ async def whatsapp_webhook(
             set_user_state(sender, {"action": "recurring_menu", "recurring_ids": recurring_ids})
             formatted = format_recurring_for_whatsapp(recurring_list)
             background_tasks.add_task(
-                send_whatsapp_message,
+                reply_message,
                 sender,
                 f"{formatted}\n\n➕ שלח 'הוסף' להוספת הוראת קבע חדשה\n🗑️ שלח מספר למחיקה"
             )
         else:
             set_user_state(sender, {"action": "recurring_add_description"})
             background_tasks.add_task(
-                send_whatsapp_message,
+                reply_message,
                 sender,
                 "📭 אין לך עדיין הוראות קבע.\n\n🔁 מה השם של התשלום הקבוע? (למשל: שכירות, ביטוח, ארנונה)"
             )
@@ -966,6 +1252,15 @@ async def whatsapp_webhook(
         intent = classify_message_intent(raw_message)
         print("=== MESSAGE INTENT ===", intent)
 
+        if intent == "summary" and env_trip:
+            background_tasks.add_task(
+                reply_buttons,
+                sender,
+                format_trip_summary(get_trip_summary(db, env_trip)),
+                [ENV_MAIN_BUTTON],
+            )
+            return build_empty_ok_response()
+
         if intent == "summary":
             from datetime import datetime as _dt
             now = _dt.utcnow()
@@ -973,21 +1268,21 @@ async def whatsapp_webhook(
             formatted_summary = format_summary_for_whatsapp_short(summary)
             magic_link = create_magic_link(user_id=user.id, family_id=family.id)
 
-            background_tasks.add_task(send_whatsapp_message, sender, f"{formatted_summary}\n\n💡 לחודש אחר שלח: סיכום 3/2025")
-            background_tasks.add_task(send_whatsapp_cta_button, sender, "לחץ להיכנס לאתר 👇", magic_link)
+            background_tasks.add_task(reply_message, sender, f"{formatted_summary}\n\n💡 לחודש אחר שלח: סיכום 3/2025")
+            background_tasks.add_task(reply_cta, sender, "לחץ להיכנס לאתר 👇", magic_link)
             return build_empty_ok_response()
 
         if intent == "list":
-            transactions = get_current_month_transactions(db, family.id)
-            formatted = format_transactions_for_whatsapp_short(transactions)
+            transactions = env_transactions()
+            formatted = format_transactions_for_whatsapp_short(transactions, title=list_title)
 
             magic_link = create_magic_link(
                 user_id=user.id,
                 family_id=family.id,
             )
 
-            background_tasks.add_task(send_whatsapp_message, sender, formatted)
-            background_tasks.add_task(send_whatsapp_cta_button, sender, "לחץ להיכנס לאתר 👇", magic_link)
+            background_tasks.add_task(reply_message, sender, formatted)
+            background_tasks.add_task(reply_cta, sender, "לחץ להיכנס לאתר 👇", magic_link)
             return build_empty_ok_response()
 
         if intent == "site":
@@ -996,7 +1291,7 @@ async def whatsapp_webhook(
                 family_id=family.id,
             )
 
-            background_tasks.add_task(send_whatsapp_cta_button, sender, "לחץ להיכנס לאתר 👇", magic_link)
+            background_tasks.add_task(reply_cta, sender, "לחץ להיכנס לאתר 👇", magic_link)
             return build_empty_ok_response()
 
         if intent == "help":
@@ -1006,12 +1301,12 @@ async def whatsapp_webhook(
                 redirect_to="/guide",
             )
             background_tasks.add_task(
-                send_whatsapp_message,
+                reply_message,
                 sender,
                 format_help_message()
             )
             background_tasks.add_task(
-                send_whatsapp_cta_button,
+                reply_cta,
                 sender,
                 "פתח את מדריך ההתחלה 👇",
                 guide_link,
@@ -1019,11 +1314,11 @@ async def whatsapp_webhook(
             return build_empty_ok_response()
 
         if intent == "delete":
-            transactions = get_current_month_transactions(db, family.id)
+            transactions = env_transactions()
 
             if not transactions:
                 background_tasks.add_task(
-                    send_whatsapp_message,
+                    reply_message,
                     sender,
                     "📭 אין רשומות בחודש הנוכחי."
                 )
@@ -1039,23 +1334,22 @@ async def whatsapp_webhook(
                 }
             )
 
-            formatted = format_transactions_for_whatsapp_short(
-                transactions,
+            formatted = format_transactions_for_whatsapp_short(transactions, title=list_title,
                 include_delete_hint=True
             )
 
             background_tasks.add_task(
-                send_whatsapp_message,
+                reply_message,
                 sender,
                 formatted
             )
             return build_empty_ok_response()
 
         if intent == "update":
-            transactions = get_current_month_transactions(db, family.id)
+            transactions = env_transactions()
             if not transactions:
                 background_tasks.add_task(
-                    send_whatsapp_message,
+                    reply_message,
                     sender,
                     "📭 אין רשומות לעדכון."
                 )
@@ -1071,10 +1365,10 @@ async def whatsapp_webhook(
                 }
             )
 
-            formatted = format_transactions_for_whatsapp_short(transactions)
+            formatted = format_transactions_for_whatsapp_short(transactions, title=list_title)
 
             background_tasks.add_task(
-                send_whatsapp_message,
+                reply_message,
                 sender,
                 f"{formatted}\n\n✏️ שלח את מספר הרשומה לעדכון"
             )
@@ -1082,14 +1376,14 @@ async def whatsapp_webhook(
 
         if intent == "add_transaction_incomplete":
             background_tasks.add_task(
-                send_whatsapp_message,
+                reply_message,
                 sender,
                 "הכנס רשומה מחדש כולל מחיר."
             )
             return build_empty_ok_response()
 
         background_tasks.add_task(
-            send_whatsapp_message,
+            reply_message,
             sender,
             "🤔 לא הבנתי. שלח 'עזרה' לפקודות."
         )
@@ -1102,11 +1396,25 @@ async def whatsapp_webhook(
         family_id=family.id,
         user_phone=user.phone,
         base_result=base_result,
+        trip_id=env_trip.id if env_trip else None,
     )
 
-    background_tasks.add_task(
-        send_whatsapp_message,
-        sender,
-        format_added_transaction_message(parsed_result)
-    )
+    added_text = format_added_transaction_message(parsed_result)
+
+    if env_trip:
+        trip_summary = get_trip_summary(db, env_trip)
+        if trip_summary["remaining"] is not None:
+            remaining = round(trip_summary["remaining"], 2)
+            if remaining >= 0:
+                added_text += f"\n🟢 נשאר בתקציב הטיול: {format_short_amount(remaining)} ₪"
+            else:
+                added_text += f"\n🔴 חריגה מתקציב הטיול: {format_short_amount(-remaining)} ₪"
+        else:
+            added_text += f"\n✈️ סה״כ בטיול: {format_short_amount(round(trip_summary['expenses_total'], 2))} ₪"
+        background_tasks.add_task(reply_buttons, sender, added_text, [ENV_MAIN_BUTTON])
+    elif active_trip:
+        background_tasks.add_task(reply_buttons, sender, added_text, [ENV_TRIP_BUTTON])
+    else:
+        background_tasks.add_task(reply_message, sender, added_text)
+
     return build_empty_ok_response()

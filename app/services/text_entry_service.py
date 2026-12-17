@@ -31,6 +31,7 @@ def add_transaction_from_text(
     user_phone: Optional[str] = None,
     created_at: Optional[datetime] = None,
     base_result: Optional[dict] = None,
+    trip_id: Optional[int] = None,
 ) -> Optional[dict]:
     """יוצר רשומה מטקסט. מחזיר את התוצאה המפוענחת (כולל transaction_id),
     או None אם לא נמצא סכום בטקסט."""
@@ -89,6 +90,7 @@ def add_transaction_from_text(
         family_id=family_id,
         user_id=user_id,
         user_phone=user_phone,
+        trip_id=trip_id,
     )
     if created_at is not None:
         transaction.created_at = created_at
@@ -114,4 +116,5 @@ def add_transaction_from_text(
             )
 
     parsed_result["transaction_id"] = transaction.id
+    parsed_result["trip_id"] = trip_id
     return parsed_result

@@ -18,6 +18,7 @@ import {
   BookOpen,
   Repeat,
   Send,
+  Plane,
 } from "lucide-react";
 
 type MonthOption = {
@@ -71,6 +72,19 @@ type MeResponse = {
 };
 
 type ViewType = "expense" | "income";
+
+type TripEnv = {
+  env: "main" | "trip";
+  active_trip: {
+    id: number;
+    name: string;
+    budget: number | null;
+    expenses_total: number;
+    remaining: number | null;
+    current_day: number;
+    total_days: number;
+  } | null;
+};
 
 const RADIAN = Math.PI / 180;
 
@@ -189,6 +203,7 @@ export default function HomePage() {
   const [isEditingTitle, setIsEditingTitle] = useState(false);
 
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
+  const [tripEnv, setTripEnv] = useState<TripEnv | null>(null);
   const [viewType, setViewType] = useState<ViewType>("expense");
 
   async function fetchWithAuth(input: string, init?: RequestInit) {
@@ -277,6 +292,28 @@ export default function HomePage() {
       console.error("loadSettings error:", error);
       setTitle("כלכלת הבית");
       setTitleDraft("כלכלת הבית");
+    }
+  }
+
+  async function loadTripEnv() {
+    try {
+      const res = await fetchWithAuth(`${backendUrl}/api/trips/env`);
+      if (res.ok) setTripEnv(await res.json());
+    } catch (error) {
+      console.error("loadTripEnv error:", error);
+    }
+  }
+
+  async function switchTripEnv(target: "main" | "trip") {
+    try {
+      const res = await fetchWithAuth(`${backendUrl}/api/trips/env`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ env: target }),
+      });
+      if (res.ok) setTripEnv(await res.json());
+    } catch (error) {
+      console.error("switchTripEnv error:", error);
     }
   }
 
@@ -686,6 +723,7 @@ export default function HomePage() {
     if (!isAuthenticated) return;
     loadMonths();
     loadSettings();
+    loadTripEnv();
   }, [isAuthenticated]);
 
   useEffect(() => {
@@ -797,6 +835,15 @@ export default function HomePage() {
             </Link>
 
             <Link
+              href="/events"
+              onClick={() => setMenuOpen(false)}
+              className="flex items-center gap-2 text-lg"
+            >
+              <Plane size={20} />
+              אירועים
+            </Link>
+
+            <Link
               href="/guide"
               onClick={() => setMenuOpen(false)}
               className="flex items-center gap-2 text-lg"
@@ -851,6 +898,43 @@ export default function HomePage() {
             <Menu />
           </button>
         </div>
+
+        {tripEnv?.active_trip && (
+          <div className="rounded-[2rem] border border-sky-100 bg-gradient-to-l from-sky-50 to-white p-4 shadow-sm">
+            <div className="flex items-center justify-between">
+              <Link href={`/events?id=${tripEnv.active_trip.id}`} className="font-bold text-sky-700">
+                ✈️ {tripEnv.active_trip.name}
+              </Link>
+              <span className="text-xs text-slate-500">
+                יום {tripEnv.active_trip.current_day} מתוך {tripEnv.active_trip.total_days}
+              </span>
+            </div>
+            <div className="mt-1 text-sm text-slate-600">
+              {tripEnv.active_trip.remaining !== null
+                ? `נשאר בתקציב הטיול: ${formatCurrency(Math.round(tripEnv.active_trip.remaining))}`
+                : `הוצאות בטיול: ${formatCurrency(Math.round(tripEnv.active_trip.expenses_total))}`}
+            </div>
+            <div className="mt-1 text-xs text-slate-500">
+              {tripEnv.env === "trip"
+                ? "רשומות חדשות מהבוט נכנסות לטיול. הסיכום כאן לא כולל אותן."
+                : "אתה בסביבה הראשית: רשומות חדשות מהבוט נכנסות לתקציב הרגיל."}
+            </div>
+            <div className="mt-3 grid grid-cols-2 gap-2">
+              <Link
+                href={`/events?id=${tripEnv.active_trip.id}`}
+                className="rounded-xl bg-sky-600 py-2 text-center text-sm font-semibold text-white"
+              >
+                לסביבת הטיול
+              </Link>
+              <button
+                onClick={() => switchTripEnv(tripEnv.env === "trip" ? "main" : "trip")}
+                className="rounded-xl border border-slate-200 bg-white py-2 text-sm font-semibold text-slate-700"
+              >
+                {tripEnv.env === "trip" ? "🏠 בוט לסביבה הראשית" : "✈️ בוט חזרה לטיול"}
+              </button>
+            </div>
+          </div>
+        )}
 
         <div className="rounded-[2rem] border border-white/70 bg-white/90 p-4 shadow-[0_12px_30px_rgba(16,185,129,0.10)] backdrop-blur">
           <div className="mb-3 flex items-center justify-end gap-2 text-sm font-medium text-slate-500">
