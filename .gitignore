@@ -31,3 +31,5 @@ postgres_data/
 *.db
 
 apprunner-test/
+# local sqlite (scripts/try_bot.py)
+data.db
