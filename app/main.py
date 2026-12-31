@@ -1,9 +1,7 @@
 from fastapi import FastAPI, Depends
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from app.services.parser_service import parse_expense_text
 from app.services.report_service import get_category_summary
 
 from app.db.database import Base, engine, get_db, ensure_schema
@@ -50,35 +48,9 @@ app.include_router(auth_api_router)
 app.include_router(trips_api_router)
 
 
-class ExpenseInput(BaseModel):
-    text: str
-
-
 @app.get("/")
 def root():
     return {"message": "Home Economics Bot is running"}
-
-
-@app.post("/parse-expense")
-def parse_expense(data: ExpenseInput, db: Session = Depends(get_db)):
-    parsed_data = parse_expense_text(data.text)
-
-    if parsed_data["amount"] is not None:
-        transaction = Transaction(
-            original_text=parsed_data["original_text"],
-            description=parsed_data["description"],
-            amount=parsed_data["amount"],
-            type=parsed_data["type"],
-            category=parsed_data["category"]
-        )
-
-        db.add(transaction)
-        db.commit()
-        db.refresh(transaction)
-
-        parsed_data["id"] = transaction.id
-
-    return parsed_data
 
 
 @app.get("/transactions")
@@ -124,56 +96,6 @@ def category_report(
         summary[t.category] = summary.get(t.category, 0) + t.amount
 
     return summary
-
-
-@app.get("/debug/families")
-def debug_families(db: Session = Depends(get_db)):
-    from app.db.models import Family, User
-
-    families = db.query(Family).all()
-
-    result = []
-
-    for f in families:
-        users = db.query(User).filter(User.family_id == f.id).all()
-
-        result.append({
-            "family": f.name,
-            "members": [
-                {
-                    "name": u.name,
-                    "phone": u.phone
-                }
-                for u in users
-            ]
-        })
-
-    return result
-
-
-@app.get("/debug/fix-transaction-families")
-def fix_transaction_families(db: Session = Depends(get_db)):
-    from app.db.models import Transaction, User
-
-    transactions = db.query(Transaction).all()
-    updated = 0
-
-    for transaction in transactions:
-        if not transaction.user_phone:
-            continue
-
-        user = db.query(User).filter(User.phone == transaction.user_phone).first()
-        if not user:
-            continue
-
-        if transaction.family_id != user.family_id:
-            transaction.family_id = user.family_id
-            transaction.user_id = user.id
-            updated += 1
-
-    db.commit()
-
-    return {"updated_transactions": updated}
 
 
 @app.get("/api/me")
