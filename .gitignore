@@ -33,3 +33,6 @@ postgres_data/
 apprunner-test/
 # local sqlite (scripts/try_bot.py)
 data.db
+
+# database dumps (contain real personal data)
+*.sql

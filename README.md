@@ -1,255 +1,84 @@
-# Home Economics WhatsApp Bot
-
-בוט WhatsApp לניהול הוצאות והכנסות משפחתיות עם אתר לצפייה בנתונים.
-
-זוהי גרסה ראשונה של המערכת.
-המערכת תומכת במספר משפחות, וכל משפחה רואה רק את הנתונים שלה.
-
-המערכת כבר רצה על שרת גלובלי ולכן **אין צורך להוריד את הפרויקט או להריץ אותו מקומית**.
-
-Dashboard:
-https://main.d11fqx2zyfwk68.amplifyapp.com
-
----
-
-# התחברות לבוט
-
-הבוט מחובר ישירות ל-WhatsApp Business API (Meta Cloud API) — אין צורך ב-Sandbox או במשפט הצטרפות מיוחד.
-
-פשוט שולחים הודעת WhatsApp למספר הבוט, ובהודעה הראשונה המערכת תשאל:
-
-1 לפתוח משפחה חדשה
-2 להצטרף למשפחה קיימת (לפי מספר טלפון של מנהל)
-
-לאחר מכן המשתמש כבר מחובר ומוכן לשימוש.
-
----
-
-# שימוש בסיסי
-
-הבוט מזהה הודעות פשוטות עם סכום.
-
-## הוספת הוצאה
-
-אפשר לשלוח הודעות קצרות עם שם ההוצאה והסכום.
-
-דוגמאות:
-
-ארומה 25
-סופר 120
-דלק 250
-מכולת 90
-קפה 18
-שווארמה 45
-וולט 80
-קניות לבית 320
-פיצה 70
-מקדונלדס 55
-איקאה 220
-קניות בסופר 180
-בית קפה 30
-מונית 60
-אוטובוס 12
-
-ניתן גם לשלוח ניסוחים מעט שונים:
-
-שילמתי 80 על וולט
-קניתי קפה 18
-ארומה קפה 22
-
-הבוט יזהה את הסכום וישמור את ההוצאה.
-
----
-
-## הוספת הכנסה
-
-דוגמאות:
-
-משכורת 9000
-קיבלתי 500
-בונוס 1500
-החזר 120
-מתנה 300
-
-הבוט מזהה לבד אם זו הכנסה או הוצאה לפי הטקסט.
-
----
-
-# הוראת קבע (תשלום חודשי קבוע)
-
-תשלומים שחוזרים כל חודש (שכירות, ביטוח, ארנונה, מנוי וכו') אפשר להגדיר פעם אחת כהוראת קבע — הבוט יוסיף אותם אוטומטית כל חודש בלי צורך להזין אותם מחדש.
-
-## הגדרת הוראת קבע
-
-שלח:
-
-הוראת קבע
-
-אם אין עדיין הוראות קבע, הבוט יתחיל תהליך הוספה:
-
-1. שם התשלום (למשל: שכירות)
-2. סכום חודשי
-3. קטגוריה
-4. יום בחודש לחיוב (1-28)
-
-דוגמה לתהליך מלא:
-
-הוראת קבע
-שכירות
-3500
-דיור וחשבונות
-1
-
-אם יום החיוב שנבחר כבר עבר החודש, הרשומה נוספת גם לחודש הנוכחי מיד.
-
-## צפייה ומחיקה של הוראות קבע
-
-שלח שוב:
-
-הוראת קבע
-
-הבוט יציג את רשימת ההוראות הפעילות. משם אפשר:
-
-- לשלוח מספר הוראה (או כמה מספרים) כדי לבטל אותה
-- לשלוח 'הוסף' כדי להוסיף הוראת קבע נוספת
-
----
-
-# צפייה ברשומות
-
-כדי לראות את הרשומות של החודש הנוכחי ניתן לשלוח:
-
-הצג
-רשומות
-פירוט
-הוצאות
-רשימת הוצאות
-
-הבוט יציג את כל הרשומות של החודש.
-
----
-
-# סיכום חודשי
-
-כדי לקבל סיכום של ההוצאות וההכנסות ניתן לשלוח:
-
-סיכום
-סיכום חודשי
-מאזן
-סטטוס
-
-לאחר מכן ניתן לשלוח חודש לדוגמה:
-
-3/2026
-
-או
-
-מרץ 2026
-
-הבוט יחזיר:
-
-- סכום הוצאות
-- סכום הכנסות
-- מאזן חודשי
-- חלוקה לפי קטגוריות
-
----
-
-# פתיחת האתר
-
-כדי לקבל קישור לאתר שלח:
-
-אתר
-קישור
-דשבורד
-
----
-
-# עדכון רשומה
-
-שלח:
-
-עדכן
-
-הבוט יציג את הרשומות עם מספרים.
-
-לאחר מכן:
-
-1. שלח את מספר הרשומה
-2. שלח את הערך החדש
-
-דוגמה:
-
-עדכן
-2
-ארומה 42
-
----
-
-# מחיקת רשומה
-
-שלח:
-
-מחק
-
-הבוט יציג את הרשומות עם מספרים.
-
-שלח את מספר הרשומה למחיקה.
-
-דוגמאות:
-
-1
-
-או
-
-1 3
-
----
-
-# דוגמאות להודעות
-
-ארומה 21
-סופר 180
-דלק 250
-משכורת 9000
-החזר 80
-
----
-
-# איך המערכת עובדת
-
-- כל מספר טלפון משויך למשפחה
-- כמה משתמשים יכולים להיות באותה משפחה
-- כל משפחה רואה רק את הנתונים שלה
-- הנתונים נשמרים בשרת ומוצגים גם באתר וגם בבוט
-- הוראות קבע פעילות מתווספות אוטומטית כרשומה חדשה בכל חודש, ללא צורך בפעולה נוספת
-
----
-
-# איפה ניתן לראות את הרישומים של המשפחה
-
-ניתן לראות את כל ההוצאות וההכנסות של המשפחה באתר:
-
-https://main.d11fqx2zyfwk68.amplifyapp.com
-
-באתר ניתן לראות:
-
-- רשימת כל הרשומות של החודש
-- סכום ההוצאות
-- סכום ההכנסות
-- מאזן חודשי
-- חלוקה לפי קטגוריות
-
-הנתונים מתעדכנים אוטומטית לאחר שליחת הודעה לבוט.
-
----
-
-# הערות טכניות (למפתחים)
-
-- הבוט מתחבר ל-WhatsApp דרך Meta Cloud API (`/webhook/whatsapp`), לא דרך Twilio.
-- משתני סביבה נדרשים: `META_ACCESS_TOKEN`, `META_PHONE_NUMBER_ID`, `META_VERIFY_TOKEN`, `DATABASE_URL`, `OPENAI_API_KEY`.
-- מסד הנתונים: PostgreSQL על [Neon](https://neon.com) (מסלול חינמי, us-east-1). הועבר מ-AWS RDS ב-11/10/2026.
-  - בשרת, `DATABASE_URL` מצביע על כתובת ה-**pooled** של Neon (`...-pooler...?sslmode=require`).
-  - ל-`pg_dump` / `psql` / שינויי סכימה משתמשים בכתובת הישירה (בלי `-pooler`).
-- אין Alembic — שינויי סכימה מבוצעים ידנית מול מסד הנתונים.
-- ה-Dockerfile של השרת נמצא ב-`docker/backend/Dockerfile`.
+# Home Economics
+
+A WhatsApp bot and web dashboard for tracking a household's income and expenses.
+Family members send short Hebrew messages like `סופר 120` ("supermarket 120") to the bot, it parses and categorizes them, and the dashboard shows monthly summaries, reports and trip budgets.
+
+It is a real product in daily use by my family, deployed on AWS with a PostgreSQL database on Neon.
+
+**Live dashboard:** https://main.d11fqx2zyfwk68.amplifyapp.com (login is via a one-time link sent by the bot)
+
+## Features
+
+- **Natural-language entry over WhatsApp.** Free-text Hebrew messages (`שילמתי 80 על וולט`, `משכורת 9000`) are turned into transactions with amount, description, type (income or expense) and category.
+- **Layered categorization.** Rule-based keyword matching first, then a per-family *merchant memory* that learns from the user's corrections, and an OpenAI (`gpt-4o-mini`) fallback only for what the first two can't resolve. This keeps most messages fast and free.
+- **Conversational flows.** Confirm, edit a field, cancel, pick a category from interactive WhatsApp buttons, and onboarding for new users.
+- **Multi-tenant.** Each phone number belongs to a family, and every query is scoped to the family, so families only see their own data.
+- **Passwordless login.** The bot sends a single-use magic link (hashed token, 15-minute TTL) that opens a session on the dashboard.
+- **Recurring payments.** Standing orders (rent, insurance, subscriptions) are added automatically every month by a scheduled job.
+- **Trips and events.** A separate budget per trip, with live spending against the budget, by category.
+- **Dashboard and reports.** Monthly balance, category breakdowns, yearly charts and quick text entry from the web.
+
+## Architecture
+
+```
+WhatsApp user ──► Meta WhatsApp Cloud API ──► FastAPI webhook (/webhook/whatsapp)
+                                                   │
+                         parser → rule-based categorizer → merchant memory → OpenAI fallback
+                                                   │
+Next.js dashboard (static export) ──REST + session token──► FastAPI API ──► PostgreSQL (Neon)
+                                                   │
+                                       APScheduler: monthly recurring payments
+```
+
+| Layer | Tech |
+|---|---|
+| Backend | Python 3.11, FastAPI, SQLAlchemy 2.0, APScheduler |
+| Bot | Meta WhatsApp Cloud API (webhooks, interactive buttons) |
+| AI | OpenAI API (`gpt-4o-mini`) for intent detection and categorization fallback |
+| Database | PostgreSQL (Neon in production, SQLite for local runs) |
+| Frontend | Next.js 15 (static export), React 19, TypeScript, Tailwind CSS 4, Recharts |
+| Infrastructure | Docker, AWS App Runner (backend), AWS Amplify (frontend) |
+
+## Project structure
+
+```
+app/
+  main.py            FastAPI app, CORS, startup (schema + scheduler)
+  routes/            whatsapp webhook, dashboard, auth, settings and trips APIs
+  services/          parsing, categorization, merchant memory, onboarding, recurring payments, trips, reports
+  db/                SQLAlchemy models and session handling
+  utils/             token hashing and session auth
+frontend/            Next.js dashboard (home, reports, events, guide)
+docker/              Dockerfiles and docker-compose
+scripts/try_bot.py   chat with the bot locally in the terminal, without WhatsApp
+docs/                user guide (Hebrew)
+```
+
+## Running locally
+
+**Try the bot in the terminal** (no WhatsApp or database needed; uses local SQLite):
+
+```bash
+python -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+python scripts/try_bot.py
+```
+
+Set `OPENAI_API_KEY` to enable the AI fallback. Without it, the rule-based categorizer and merchant memory still work.
+
+**Run the API and dashboard:**
+
+```bash
+cp .env.example .env   # fill in the values you need
+uvicorn app.main:app --reload --port 8000
+
+cd frontend
+npm install
+NEXT_PUBLIC_API_URL=http://localhost:8000 npm run dev
+```
+
+Environment variables are documented in [`.env.example`](.env.example).
+
+## User guide
+
+The full guide for using the bot (in Hebrew) is in [docs/USER_GUIDE.he.md](docs/USER_GUIDE.he.md).
