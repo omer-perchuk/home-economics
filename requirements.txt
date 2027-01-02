@@ -9,3 +9,4 @@ wheel
 httpx
 apscheduler
 tzdata
+anthropic>=2.25,<3

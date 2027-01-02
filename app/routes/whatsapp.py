@@ -5,7 +5,9 @@ from fastapi import APIRouter, Request, Depends, BackgroundTasks, HTTPException
 from fastapi.responses import Response, PlainTextResponse
 from sqlalchemy.orm import Session
 
-from app.db.database import get_db
+import asyncio
+
+from app.db.database import get_db, SessionLocal
 from app.db.models import Transaction, User
 
 from app.services.merchant_memory_service import (
@@ -16,6 +18,8 @@ from app.services.merchant_memory_service import (
 )
 from app.services.rule_based_categorizer import categorize_by_keywords, ALLOWED_CATEGORIES, INCOME_CATEGORIES
 from app.services.message_intent_service import classify_message_intent
+from app.services import agent_service
+from app.services import agent_limits_service as agent_limits
 from app.services.magic_link_service import create_magic_link
 from app.services.ai_categorizer import categorize_transaction_text
 from app.services.report_service import (
@@ -189,7 +193,7 @@ async def send_whatsapp_cta_button(to_number: str, body_text: str, url: str) -> 
         print(f"Failed to send CTA button to {digits}: {e}")
 
 
-async def send_whatsapp_buttons(to_number: str, body_text: str, buttons: list) -> None:
+async def send_whatsapp_buttons(to_number: str, body_text: str, buttons: list) -> bool:
     """הודעה עם כפתורי תשובה (עד 3). buttons = [(id, title)], title עד 20 תווים."""
     if not META_ACCESS_TOKEN or not META_PHONE_NUMBER_ID:
         print("Meta credentials are missing. Buttons message was not sent.")
@@ -227,18 +231,29 @@ async def send_whatsapp_buttons(to_number: str, body_text: str, buttons: list) -
             print("=== META BUTTONS STATUS ===", response.status_code)
             response.raise_for_status()
         print(f"Sent buttons message to {digits}")
+        return True
     except Exception as e:
         print(f"Failed to send buttons message to {digits}: {e}")
         # אם ההודעה האינטראקטיבית נכשלה, לפחות נשלח את הטקסט
         await send_whatsapp_message(to_number, body_text)
+        return False
 
 
 # כפתורי מעבר בין סביבות (id -> הפקודה הטקסטואלית שהם מייצגים)
 ENV_MAIN_BUTTON = ("ENV_MAIN", "🏠 לסביבה הראשית")
 ENV_TRIP_BUTTON = ("ENV_TRIP", "✈️ חזרה לטיול")
+# עם הסוכן פעיל, זיהוי פקודה לפי מילת מפתח חל רק על הודעות קצרות כמו "כמה הוצאנו"
+AGENT_KEYWORD_MAX_WORDS = 3
+AGENT_QUOTA_ADD_TEXT = "הוסף 100 שאלות"
+AGENT_QUOTA_NO_TEXT = "לא להוסיף שאלות"
+AGENT_STATUS_TEXT = "מצב סוכן"
+AGENT_QUOTA_ADD_BUTTON = ("AGENT_QUOTA_ADD", "➕ הוסף 100 שאלות")
+AGENT_QUOTA_NO_BUTTON = ("AGENT_QUOTA_NO", "לא היום")
 BUTTON_ID_TO_TEXT = {
     "ENV_MAIN": "ראשי",
     "ENV_TRIP": "חזרה לטיול",
+    "AGENT_QUOTA_ADD": AGENT_QUOTA_ADD_TEXT,
+    "AGENT_QUOTA_NO": AGENT_QUOTA_NO_TEXT,
 }
 
 TRIP_SHOW_COMMANDS = {"טיול", "טיולים", "סיכום טיול", "מצב טיול", "trip"}
@@ -310,6 +325,11 @@ async def whatsapp_webhook(
                 return build_empty_ok_response()
         elif message_type == "text":
             raw_message = message_data["text"]["body"].strip()
+        elif message_type == "button":
+            # לחיצה על כפתור בהודעת תבנית (למשל בקשת האישור למנהל מחוץ לחלון 24 השעות)
+            raw_message = message_data.get("button", {}).get("text", "").strip()
+            if not raw_message:
+                return build_empty_ok_response()
         else:
             print("=== NON-TEXT MESSAGE IGNORED ===", message_type)
             return build_empty_ok_response()
@@ -325,6 +345,33 @@ async def whatsapp_webhook(
 
     except Exception as e:
         print(f"Failed to parse Meta webhook: {e}")
+        return build_empty_ok_response()
+
+    # ===============================
+    # פקודות מנהל הסוכן (רק מהמספר שב-AGENT_ADMIN_PHONE)
+    # ===============================
+    admin_phone = agent_limits.get_admin_phone()
+    if admin_phone and sender == admin_phone and raw_message.strip() in (
+        AGENT_QUOTA_ADD_TEXT, AGENT_QUOTA_NO_TEXT, AGENT_STATUS_TEXT
+    ):
+        text = raw_message.strip()
+        if text == AGENT_QUOTA_ADD_TEXT:
+            row = agent_limits.grant_extra_quota(db)
+            reply = (
+                f"✅ נוספו {agent_limits.EXTRA_STEP} שאלות לסוכן להיום.\n"
+                f"נוצלו {row.questions_count} מתוך {agent_limits.daily_allowance(row)}."
+            )
+        elif text == AGENT_QUOTA_NO_TEXT:
+            agent_limits.decline_extra_quota(db)
+            reply = f"👍 לא נוספו שאלות. המכסה תתחדש מחר. אפשר תמיד לשלוח '{AGENT_QUOTA_ADD_TEXT}'."
+        else:
+            st = agent_limits.usage_status(db)
+            reply = (
+                "🤖 מצב הסוכן\n"
+                f"שאלות היום: {st['questions']} מתוך {st['allowance']}\n"
+                f"עלות החודש: ${st['month_cost']:.3f} מתוך ${st['budget']:.2f}"
+            )
+        background_tasks.add_task(send_whatsapp_message, sender, reply)
         return build_empty_ok_response()
 
     user = get_or_create_user_by_phone(db, sender)
@@ -414,6 +461,10 @@ async def whatsapp_webhook(
         command = "help"
     elif message in ["ביטול", "בטל", "cancel", "יציאה", "חזרה", "עצור", "דיי"]:
         command = "cancel"
+    elif agent_service.is_enabled() and len(message.split()) > AGENT_KEYWORD_MAX_WORDS:
+        # שאלה ארוכה (למשל "על מה הוצאנו הכי הרבה החודש?") הולכת לסוכן
+        # ולא לזיהוי לפי מילת מפתח, שהיה שולח אותה לרשימה או לסיכום
+        command = None
     else:
         command = detect_command(message)
 
@@ -1248,6 +1299,18 @@ async def whatsapp_webhook(
     base_result = parse_text_entry(raw_message)
 
     # אם אין סכום בכלל - נבדוק אם זו פקודה או רשומה חסרה
+    if base_result["amount"] <= 0 and agent_service.is_enabled():
+        background_tasks.add_task(
+            handle_agent_question,
+            reply_message,
+            sender,
+            user.id,
+            family.id,
+            env_trip.id if env_trip else None,
+            raw_message,
+        )
+        return build_empty_ok_response()
+
     if base_result["amount"] <= 0:
         intent = classify_message_intent(raw_message)
         print("=== MESSAGE INTENT ===", intent)
@@ -1418,3 +1481,128 @@ async def whatsapp_webhook(
         background_tasks.add_task(reply_message, sender, added_text)
 
     return build_empty_ok_response()
+
+
+# ===============================
+# סוכן השיחה
+# ===============================
+AGENT_QUOTA_USER_TEXT = (
+    "⏳ הגענו למכסת השאלות היומית לעוזר. ביקשתי מהמנהל להוסיף עוד.\n"
+    "בינתיים אפשר להמשיך לרשום הוצאות כרגיל, ולהשתמש ב'סיכום', 'הצג' ו'אתר'."
+)
+AGENT_BUDGET_USER_TEXT = (
+    "⏳ העוזר הגיע לתקרת התקציב החודשית ויחזור בתחילת החודש הבא.\n"
+    "בינתיים אפשר להמשיך לרשום הוצאות כרגיל, ולהשתמש ב'סיכום', 'הצג' ו'אתר'."
+)
+AGENT_ERROR_USER_TEXT = "😕 לא הצלחתי לענות כרגע. נסה שוב עוד רגע, או שלח 'עזרה' לפקודות."
+
+
+def _agent_worker(user_id: int, family_id: int, env_trip_id, question: str) -> dict:
+    """רץ ב-thread נפרד: בודק מכסה ותקציב, ושואל את הסוכן."""
+    from app.db.models import Family, Trip
+
+    db = SessionLocal()
+    try:
+        reservation = agent_limits.reserve_question(db)
+        usage = reservation["usage"]
+        result = {
+            "status": reservation["status"],
+            "notify_admin": reservation["notify_admin"],
+            "questions": usage.questions_count,
+            "allowance": agent_limits.daily_allowance(usage),
+            "month_cost": agent_limits.month_cost(db),
+            "answer": None,
+        }
+        if reservation["status"] != "ok":
+            return result
+
+        user = db.query(User).filter(User.id == user_id).first()
+        family = db.query(Family).filter(Family.id == family_id).first()
+        env_trip = db.query(Trip).filter(Trip.id == env_trip_id).first() if env_trip_id else None
+
+        answer = agent_service.answer_question(db, user, family, env_trip, question)
+        if answer is None:
+            agent_limits.release_question(db)
+        result["answer"] = answer
+        return result
+    finally:
+        db.close()
+
+
+async def notify_admin_quota(admin_phone: str, questions: int, allowance: int) -> None:
+    body = (
+        f"🤖 העוזר בוואטסאפ ענה היום על {questions} שאלות והגיע למכסה ({allowance}).\n"
+        f"להוסיף עוד {agent_limits.EXTRA_STEP} שאלות להיום?"
+    )
+    sent = await send_whatsapp_buttons(
+        admin_phone, body, [AGENT_QUOTA_ADD_BUTTON, AGENT_QUOTA_NO_BUTTON]
+    )
+    if sent is False:
+        # WhatsApp מאפשר הודעה חופשית רק תוך 24 שעות מההודעה האחרונה של הנמען.
+        # מחוץ לחלון הזה אפשר לשלוח רק תבנית מאושרת.
+        await send_whatsapp_template(admin_phone)
+
+
+async def send_whatsapp_template(to_number: str) -> None:
+    template_name = os.getenv("AGENT_ADMIN_TEMPLATE", "").strip()
+    if not template_name:
+        print("=== AGENT ADMIN REQUEST NOT DELIVERED: no AGENT_ADMIN_TEMPLATE set ===")
+        return
+    if not META_ACCESS_TOKEN or not META_PHONE_NUMBER_ID:
+        return
+
+    digits = "".join(ch for ch in to_number if ch.isdigit())
+    url = f"https://graph.facebook.com/v22.0/{META_PHONE_NUMBER_ID}/messages"
+    headers = {
+        "Authorization": f"Bearer {META_ACCESS_TOKEN}",
+        "Content-Type": "application/json",
+    }
+    payload = {
+        "messaging_product": "whatsapp",
+        "to": digits,
+        "type": "template",
+        "template": {
+            "name": template_name,
+            "language": {"code": os.getenv("AGENT_ADMIN_TEMPLATE_LANG", "he")},
+        },
+    }
+    try:
+        async with httpx.AsyncClient(timeout=20) as client:
+            response = await client.post(url, headers=headers, json=payload)
+            print("=== META TEMPLATE STATUS ===", response.status_code)
+            response.raise_for_status()
+    except Exception as e:
+        print(f"Failed to send template to {digits}: {e}")
+
+
+async def notify_admin_budget(admin_phone: str, month_cost: float) -> None:
+    await send_whatsapp_message(
+        admin_phone,
+        f"🤖 העוזר בוואטסאפ הגיע לתקרת התקציב החודשית "
+        f"(${month_cost:.2f} מתוך ${agent_limits.MONTHLY_BUDGET_USD:.2f}) והפסיק לענות עד סוף החודש.",
+    )
+
+
+async def handle_agent_question(reply, sender: str, user_id: int, family_id: int, env_trip_id, question: str) -> None:
+    try:
+        result = await asyncio.to_thread(_agent_worker, user_id, family_id, env_trip_id, question)
+    except Exception as e:
+        print(f"=== AGENT FAILED === {type(e).__name__}: {e}")
+        await reply(sender, AGENT_ERROR_USER_TEXT)
+        return
+
+    admin_phone = agent_limits.get_admin_phone()
+
+    if result["status"] == "quota":
+        await reply(sender, AGENT_QUOTA_USER_TEXT)
+        if result["notify_admin"] and admin_phone:
+            await notify_admin_quota(admin_phone, result["questions"], result["allowance"])
+        return
+
+    if result["status"] == "budget":
+        await reply(sender, AGENT_BUDGET_USER_TEXT)
+        if result["notify_admin"] and admin_phone:
+            await notify_admin_budget(admin_phone, result["month_cost"])
+        return
+
+    await reply(sender, result["answer"] or AGENT_ERROR_USER_TEXT)
