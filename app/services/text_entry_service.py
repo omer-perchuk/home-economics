@@ -3,6 +3,7 @@
 סדר זיהוי הקטגוריה: זיכרון (משתמש -> משפחה -> גלובלי) -> מילות מפתח -> AI.
 """
 
+import re
 from datetime import datetime
 from typing import Optional
 
@@ -21,6 +22,66 @@ from app.services.rule_based_categorizer import categorize_by_keywords
 def parse_text_entry(raw_message: str) -> dict:
     """פענוח בסיסי לפי מילות מפתח. amount <= 0 אומר שאין כאן רשומה."""
     return categorize_by_keywords(raw_message)
+
+
+_AMOUNT_TOKEN = re.compile(r"^\d+(?:\.\d+)?₪?$")
+_CURRENCY_TOKENS = {"₪", "ש\"ח", "ש״ח", "שח", "שקל", "שקלים", "nis", "ils"}
+_SEPARATORS = re.compile(r"[,;،]+")
+
+
+def _is_amount(token: str) -> bool:
+    return bool(_AMOUNT_TOKEN.match(token))
+
+
+def _split_line(line: str) -> list[str]:
+    """ "ארומה 20 סופר 30" -> ["ארומה 20", "סופר 30"].
+    תומך גם בסכום לפני התיאור: "20 ארומה 30 סופר"."""
+    tokens = [
+        t for t in _SEPARATORS.sub(" ", line).split()
+        if t.lower() not in _CURRENCY_TOKENS
+    ]
+    if not tokens:
+        return []
+
+    amount_count = sum(1 for t in tokens if _is_amount(t))
+    if amount_count < 2:
+        return [line.strip()]
+
+    amount_first = _is_amount(tokens[0]) and not _is_amount(tokens[-1])
+
+    segments: list[list[str]] = [[]]
+    for token in tokens:
+        if amount_first and _is_amount(token) and segments[-1]:
+            segments.append([])
+        segments[-1].append(token)
+        if not amount_first and _is_amount(token):
+            segments.append([])
+    segments = [s for s in segments if s]
+
+    # קטע בלי סכום או בלי תיאור (למשל "כביש 6 20") מתחבר לקטע הקודם
+    def complete(seg: list[str]) -> bool:
+        return any(_is_amount(t) for t in seg) and any(not _is_amount(t) for t in seg)
+
+    merged: list[list[str]] = []
+    for seg in segments:
+        if merged and (not complete(seg) or not complete(merged[-1])):
+            merged[-1].extend(seg)
+        else:
+            merged.append(seg)
+
+    return [" ".join(seg) for seg in merged]
+
+
+def split_text_entries(raw_message: str) -> list[str]:
+    """מפצל הודעה עם כמה רשומות, בשורה אחת או בכמה שורות.
+    "ארומה 20 סופר 30" או "סופר 20\nארומה 30" -> ["ארומה 20", "סופר 30"].
+    הודעה עם רשומה אחת מוחזרת כמו שהיא."""
+    entries: list[str] = []
+    for line in raw_message.splitlines():
+        entries.extend(_split_line(line))
+    if len(entries) <= 1:
+        return [raw_message.strip()]
+    return entries
 
 
 def add_transaction_from_text(
