@@ -132,3 +132,27 @@ class MerchantMemory(Base):
 
     count = Column(Integer, default=1, nullable=False)
     last_used_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+class AgentDailyUsage(Base):
+    """שימוש יומי בסוכן השיחה (לפי תאריך בישראל): מכסה, תוספות שאישר המנהל ועלות."""
+    __tablename__ = "agent_daily_usage"
+
+    day = Column(Date, primary_key=True)
+    questions_count = Column(Integer, default=0, nullable=False)
+    extra_quota = Column(Integer, default=0, nullable=False)
+    cost_usd = Column(Float, default=0.0, nullable=False)
+    # נשלחה למנהל בקשה להוסיף שאלות, ועדיין לא ענה
+    admin_request_pending = Column(Boolean, default=False, nullable=False)
+    # נשלחה למנהל הודעה שהתקציב החודשי נגמר
+    budget_notice_sent = Column(Boolean, default=False, nullable=False)
+
+
+class AgentMessage(Base):
+    """היסטוריית שיחה קצרה עם הסוכן, כדי שיבין שאלות המשך כמו "ובחודש שעבר?"."""
+    __tablename__ = "agent_messages"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    role = Column(String, nullable=False)  # user / assistant
+    content = Column(String, nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
