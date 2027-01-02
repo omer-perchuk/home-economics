@@ -43,7 +43,11 @@ from app.services.state_service import (
     clear_user_state,
 )
 from app.services.command_service import detect_command
-from app.services.text_entry_service import parse_text_entry, add_transaction_from_text
+from app.services.text_entry_service import (
+    add_transaction_from_text,
+    parse_text_entry,
+    split_text_entries,
+)
 from app.services.family_service import get_user_and_family_by_phone
 from app.services.recurring_service import (
     create_recurring,
@@ -1293,6 +1297,64 @@ async def whatsapp_webhook(
 
         return build_empty_ok_response()
 
+    def trip_budget_line() -> str:
+        trip_summary = get_trip_summary(db, env_trip)
+        if trip_summary["remaining"] is not None:
+            remaining = round(trip_summary["remaining"], 2)
+            if remaining >= 0:
+                return f"🟢 נשאר בתקציב הטיול: {format_short_amount(remaining)} ₪"
+            return f"🔴 חריגה מתקציב הטיול: {format_short_amount(-remaining)} ₪"
+        return f"✈️ סה״כ בטיול: {format_short_amount(round(trip_summary['expenses_total'], 2))} ₪"
+
+    def send_added_reply(added_text: str) -> None:
+        if env_trip:
+            added_text += f"\n{trip_budget_line()}"
+            background_tasks.add_task(reply_buttons, sender, added_text, [ENV_MAIN_BUTTON])
+        elif active_trip:
+            background_tasks.add_task(reply_buttons, sender, added_text, [ENV_TRIP_BUTTON])
+        else:
+            background_tasks.add_task(reply_message, sender, added_text)
+
+    # ===============================
+    # כמה רשומות בהודעה אחת: "ארומה 20 סופר 30" או שורה לכל רשומה
+    # ===============================
+    entries = split_text_entries(raw_message)
+    if len(entries) > 1:
+        added_lines = []
+        skipped = []
+        for entry in entries:
+            entry_result = parse_text_entry(entry)
+            if entry_result["amount"] <= 0:
+                skipped.append(entry)
+                continue
+            parsed_entry = add_transaction_from_text(
+                db,
+                entry,
+                user_id=user.id,
+                family_id=family.id,
+                user_phone=user.phone,
+                base_result=entry_result,
+                trip_id=env_trip.id if env_trip else None,
+            )
+            added_lines.append(format_added_transaction_message(parsed_entry))
+
+        if not added_lines:
+            background_tasks.add_task(
+                reply_message,
+                sender,
+                "🤔 לא מצאתי סכומים בהודעה. כתוב כל רשומה עם סכום, למשל: ארומה 20 סופר 30"
+            )
+            return build_empty_ok_response()
+
+        reply_lines = list(added_lines)
+        if len(added_lines) > 1:
+            reply_lines.insert(0, f"נוספו {len(added_lines)} רשומות:")
+        if skipped:
+            reply_lines.append("")
+            reply_lines.append("⚠️ לא נוסף, חסר סכום: " + ", ".join(skipped))
+        send_added_reply("\n".join(reply_lines))
+        return build_empty_ok_response()
+
     # ===============================
     # הוספת רשומה - memory -> rule-based -> AI
     # ===============================
@@ -1462,23 +1524,7 @@ async def whatsapp_webhook(
         trip_id=env_trip.id if env_trip else None,
     )
 
-    added_text = format_added_transaction_message(parsed_result)
-
-    if env_trip:
-        trip_summary = get_trip_summary(db, env_trip)
-        if trip_summary["remaining"] is not None:
-            remaining = round(trip_summary["remaining"], 2)
-            if remaining >= 0:
-                added_text += f"\n🟢 נשאר בתקציב הטיול: {format_short_amount(remaining)} ₪"
-            else:
-                added_text += f"\n🔴 חריגה מתקציב הטיול: {format_short_amount(-remaining)} ₪"
-        else:
-            added_text += f"\n✈️ סה״כ בטיול: {format_short_amount(round(trip_summary['expenses_total'], 2))} ₪"
-        background_tasks.add_task(reply_buttons, sender, added_text, [ENV_MAIN_BUTTON])
-    elif active_trip:
-        background_tasks.add_task(reply_buttons, sender, added_text, [ENV_TRIP_BUTTON])
-    else:
-        background_tasks.add_task(reply_message, sender, added_text)
+    send_added_reply(format_added_transaction_message(parsed_result))
 
     return build_empty_ok_response()
 
